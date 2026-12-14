@@ -74,6 +74,9 @@ class OverlayService : Service() {
     @Volatile private var panelOpen = false
     private val settle = Runnable { seenSeq = seq }
     @Volatile private var sigRef: IntArray? = null
+    @Volatile private var refDue = 0L
+    @Volatile private var readSig: IntArray? = null
+    @Volatile private var corners: FloatArray? = null
     @Volatile private var lastShow = 0L
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -326,48 +329,59 @@ class OverlayService : Service() {
     private fun settleSoon() { main.removeCallbacks(settle); main.postDelayed(settle, 100) }
     private fun rescan() { lastAnalyzed = null; dirty = true }
     private fun clearArrows() {
-        if (hasArrows) { hasArrows = false; sigRef = null; main.post { arrows.setArrows(emptyList()); settleSoon() } }
+        if (hasArrows) {
+            hasArrows = false; sigRef = null; refDue = SystemClock.uptimeMillis() + 90
+            main.post { arrows.setArrows(emptyList()); settleSoon() }
+        }
     }
 
-    /** Tanda tangan kecerahan 64 petak dari frame terbaru (panah tetap terlihat, tanpa menyembunyikan apa pun). */
-    private fun boardSig(): IntArray? {
-        val c = arrows.corners ?: return null
+    /** Tanda tangan kecerahan (9 titik x 64 petak) dari frame terbaru; tidak menyembunyikan apa pun. */
+    private fun sigOf(img: Image, c: FloatArray): IntArray {
         val m = Matrix()
         m.setPolyToPoly(floatArrayOf(0f, 0f, 8f, 0f, 8f, 8f, 0f, 8f), 0, c, 0, 4)
-        val out = IntArray(64)
-        synchronized(frameLock) {
-            val img = held ?: return null
-            val pl = img.planes[0]
-            val buf = pl.buffer
-            val ps = pl.pixelStride; val rs = pl.rowStride
-            val p = FloatArray(2)
-            val fr = floatArrayOf(0.25f, 0.5f, 0.75f)
-            for (r in 0..7) for (f in 0..7) {
-                var sum = 0
-                for (a in fr) for (b in fr) {
-                    p[0] = f + a; p[1] = r + b
-                    m.mapPoints(p)
-                    val x = p[0].toInt().coerceIn(0, img.width - 1); val y = p[1].toInt().coerceIn(0, img.height - 1)
-                    val i = y * rs + x * ps
-                    if (i + 2 >= buf.limit()) continue
-                    sum += ((buf.get(i).toInt() and 255) * 30 + (buf.get(i + 1).toInt() and 255) * 59 + (buf.get(i + 2).toInt() and 255) * 11) / 100
-                }
-                out[r * 8 + f] = sum / 9
-            }
+        val out = IntArray(576)
+        val pl = img.planes[0]
+        val buf = pl.buffer
+        val ps = pl.pixelStride; val rs = pl.rowStride
+        val p = FloatArray(2)
+        val fr = floatArrayOf(0.25f, 0.5f, 0.75f)
+        var k = 0
+        for (r in 0..7) for (f in 0..7) for (a in fr) for (b in fr) {
+            p[0] = f + a; p[1] = r + b
+            m.mapPoints(p)
+            val x = p[0].toInt().coerceIn(0, img.width - 1); val y = p[1].toInt().coerceIn(0, img.height - 1)
+            val i = y * rs + x * ps
+            out[k++] = if (i + 2 >= buf.limit()) 0
+                else ((buf.get(i).toInt() and 255) * 30 + (buf.get(i + 1).toInt() and 255) * 59 + (buf.get(i + 2).toInt() and 255) * 11) / 100
         }
         return out
     }
 
-    /** Saat panah tampil: cek murah apakah ada bidak yang bergerak, tanpa menyembunyikan panah. */
-    private fun boardChanged(): Boolean {
-        if (SystemClock.uptimeMillis() - lastShow < 110) return false
-        val now = boardSig() ?: return false
-        val ref = sigRef
-        if (ref == null) { sigRef = now; return false }
-        var n = 0
-        for (i in 0 until 64) if (abs(now[i] - ref[i]) > 18) n++
-        return n >= 2
+    private fun boardSig(): IntArray? {
+        val c = corners ?: return null
+        synchronized(frameLock) { val img = held ?: return null; return try { sigOf(img, c) } catch (_: Exception) { null } }
     }
+
+    /** Berapa petak yang berubah jelas di antara dua tanda tangan. */
+    private fun sigDiff(a: IntArray, b: IntArray): Int {
+        var n = 0
+        for (sq in 0 until 64) {
+            var d = 0
+            for (j in 0 until 9) d += abs(a[sq * 9 + j] - b[sq * 9 + j])
+            if (d >= 45) n++
+        }
+        return n
+    }
+
+    /** Cek murah apakah ada bidak yang bergerak (panah boleh tetap tampil). */
+    private fun boardChanged(): Boolean {
+        if (SystemClock.uptimeMillis() < refDue) return false
+        val cur = boardSig() ?: return false
+        val ref = sigRef
+        if (ref == null) { sigRef = cur; return false }
+        return sigDiff(cur, ref) >= 2
+    }
+
     private fun updateMini() {
         mini.text = status.text.toString().lines().first()
         mini.visibility = if (panel.visibility == View.GONE && mini.text.isNotEmpty()) View.VISIBLE else View.GONE
@@ -410,7 +424,7 @@ class OverlayService : Service() {
                 if (hideRoot) root.alpha = 0f
                 if (hideTap) tapRoot?.alpha = 0f
             }
-            Thread.sleep(70)
+            Thread.sleep(50)
         }
         var out: Bitmap? = null
         synchronized(frameLock) {
@@ -421,6 +435,7 @@ class OverlayService : Service() {
                 pl.buffer.rewind()
                 b.copyPixelsFromBuffer(pl.buffer)
                 out = if (w != img.width) Bitmap.createBitmap(b, 0, 0, img.width, img.height) else b
+                readSig = corners?.let { cc -> try { sigOf(img, cc) } catch (_: Exception) { null } }
             }
         }
         main.post { arrows.alpha = 1f; root.alpha = 1f; tapRoot?.alpha = 1f; settleSoon() }
@@ -442,16 +457,17 @@ class OverlayService : Service() {
             try {
                 val now = SystemClock.uptimeMillis()
                 if (analyzing && !panelOpen && calib == null) {
-                    if (hasArrows && !dirty) {
-                        // panah tetap tampil selama papan tidak berubah; begitu bidak gerak langsung hapus & analisa
-                        if (boardChanged()) { clearArrows(); lastScan = now; dirty = true; process() }
-                    } else if (dirty || seq != seenSeq || now - lastScan > (if (boardOk) 4000 else 250)) {
-                        lastScan = now
-                        process()
+                    if (!boardOk || dirty) {
+                        if (dirty || now - lastScan > 250) { lastScan = now; process() }
+                    } else if (boardChanged()) {
+                        // bidak bergerak: hapus panah lama seketika lalu analisa posisi baru
+                        clearArrows(); lastScan = now; process()
+                    } else if (now - lastScan > (if (hasArrows) 3000 else 1200)) {
+                        lastScan = now; process() // jaring pengaman
                     }
                 }
             } catch (e: Exception) { setStatus("Error: ${e.message}") }
-            bg.postDelayed(this, 60)
+            bg.postDelayed(this, 40)
         }
     }
 
@@ -467,7 +483,7 @@ class OverlayService : Service() {
             val sq = Bitmap.createBitmap(768, 768, Bitmap.Config.ARGB_8888)
             Canvas(sq).drawBitmap(bmp, mx, Paint(Paint.FILTER_BITMAP_FLAG))
             raw = vision.read(gray(sq), 768, 768, Vision.Board(0f, 0f, 96f))
-            main.post { arrows.corners = m }
+            corners = m; main.post { arrows.corners = m }
         } else {
             val g = gray(bmp)
             var b = board
@@ -480,7 +496,7 @@ class OverlayService : Service() {
             raw = vision.read(g, bmp.width, bmp.height, b)
             val x1 = b.x + 8 * b.s; val y1 = b.y + 8 * b.s
             val c = floatArrayOf(b.x, b.y, x1, b.y, x1, y1, b.x, y1)
-            main.post { arrows.corners = c }
+            corners = c; main.post { arrows.corners = c }
         }
         whiteBottom = when (orientMode) {
             1 -> true
@@ -534,24 +550,31 @@ class OverlayService : Service() {
     }
 
     private fun process() {
+        dirty = false
         var g = readBoard()
-        if (g == null) { boardOk = false; clearArrows(); lastStable = null; lastAnalyzed = null; dirty = false; return }
+        if (g == null) { boardOk = false; clearArrows(); lastStable = null; lastAnalyzed = null; return }
         boardOk = true
         var key = Vision.fen(g)
-        if (key != lastStable) {
-            // konfirmasi cepat: baca ulang sekali supaya animasi langkah selesai
-            lastStable = key
-            if (key != lastAnalyzed) clearArrows()
-            Thread.sleep(40)
-            g = readBoard()
-            if (g == null) { clearArrows(); lastStable = null; lastAnalyzed = null; dirty = false; return }
-            val k2 = Vision.fen(g)
-            if (k2 != key) { lastStable = k2; dirty = true; return }
-            key = k2
+        if (key == lastAnalyzed) { lastStable = key; sigRef = null; refDue = SystemClock.uptimeMillis() + 90; return }
+        clearArrows()
+        // pastikan animasi langkah selesai: cukup bandingkan tanda tangan layar (murah), baca ulang hanya jika masih bergerak
+        var tries = 0
+        while (tries < 5) {
+            val rs = readSig
+            Thread.sleep(35)
+            val cur = boardSig()
+            if (rs != null && cur != null && sigDiff(rs, cur) == 0) break
+            val g2 = readBoard()
+            if (g2 == null) { boardOk = false; lastStable = null; lastAnalyzed = null; return }
+            val k2 = Vision.fen(g2)
+            val same = k2 == key
+            g = g2; key = k2; tries++
+            if (key == lastAnalyzed) { lastStable = key; sigRef = null; refDue = SystemClock.uptimeMillis() + 90; return }
+            if (same) break
         }
-        dirty = false
-        if (key == lastAnalyzed) return
-        startSearch(g)
+        lastStable = key
+        startSearch(g!!)
+        sigRef = null; refDue = SystemClock.uptimeMillis() + 90
     }
 
     /** Dipanggil saat float ⚡ ditekan: satu kali analisa. */
@@ -579,7 +602,7 @@ class OverlayService : Service() {
         val best = lines.firstOrNull() ?: return
         if (!analyzing && !oneShot) return
         hasArrows = true
-        lastShow = SystemClock.uptimeMillis(); sigRef = null
+        lastShow = SystemClock.uptimeMillis(); sigRef = null; refDue = lastShow + 90
         settleSoon()
         arrows.setArrows(lines.map { l ->
             val d = best.cp - l.cp
