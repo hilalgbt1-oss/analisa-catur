@@ -22,7 +22,7 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
         w = BufferedWriter(OutputStreamWriter(p.outputStream))
         Thread { try { p.inputStream.bufferedReader().forEachLine { handle(it) } } catch (_: Exception) {} }.start()
         send("uci")
-        send("setoption name Threads value 2")
+        send("setoption name Threads value ${Runtime.getRuntime().availableProcessors().coerceIn(2, 4)}")
         send("setoption name Hash value 64")
         send("setoption name MultiPV value 3")
         send("isready")

@@ -33,32 +33,40 @@ class ArrowView(ctx: Context) : View(ctx) {
             val (mv, q) = arrows[idx]
             if (mv.length < 4) continue
             val col = when (q) {
-                0 -> Color.argb(210, 0, 200, 83)
-                1 -> Color.argb(210, 255, 214, 0)
-                else -> Color.argb(210, 255, 23, 68)
+                0 -> Color.rgb(0, 230, 100)
+                1 -> Color.rgb(255, 220, 0)
+                else -> Color.rgb(255, 40, 70)
             }
             val a = pt(mv, 0); val b = pt(mv, 2)
             val dx = b[0] - a[0]; val dy = b[1] - a[1]
             val len = hypot(dx, dy)
             if (len < 1f) continue
             val ux = dx / len; val uy = dy / len
-            val hl = sq * 0.4f
-            shaft.color = col; shaft.strokeWidth = sq * (0.18f - 0.04f * idx)
-            head.color = col
-            val sx = a[0] + ux * sq * 0.2f; val sy = a[1] + uy * sq * 0.2f
+            val hl = sq * 0.62f
+            val sw0 = sq * (0.34f - 0.06f * idx)
+            val sx = a[0] + ux * sq * 0.18f; val sy = a[1] + uy * sq * 0.18f
             val ex = b[0] - ux * hl; val ey = b[1] - uy * hl
-            canvas.drawLine(sx, sy, ex, ey, shaft)
+            val hw = sq * 0.46f
             val path = Path()
-            path.moveTo(b[0] - ux * sq * 0.05f, b[1] - uy * sq * 0.05f)
-            path.lineTo(ex - uy * sq * 0.24f, ey + ux * sq * 0.24f)
-            path.lineTo(ex + uy * sq * 0.24f, ey - ux * sq * 0.24f)
+            path.moveTo(b[0] + ux * sq * 0.02f, b[1] + uy * sq * 0.02f)
+            path.lineTo(ex - uy * hw, ey + ux * hw)
+            path.lineTo(ex + uy * hw, ey - ux * hw)
             path.close()
+            // garis tepi gelap supaya warna tetap jelas di papan apa pun
+            shaft.color = Color.argb(150, 0, 0, 0); shaft.strokeWidth = sw0 + sq * 0.07f
+            canvas.drawLine(sx, sy, ex, ey, shaft)
+            head.color = Color.argb(150, 0, 0, 0); head.style = Paint.Style.STROKE; head.strokeWidth = sq * 0.07f; head.strokeJoin = Paint.Join.ROUND
+            canvas.drawPath(path, head)
+            head.style = Paint.Style.FILL
+            shaft.color = col; shaft.strokeWidth = sw0
+            head.color = col
+            canvas.drawLine(sx, sy, ex, ey, shaft)
             canvas.drawPath(path, head)
             // nomor urutan langkah
             head.color = Color.BLACK
-            canvas.drawCircle(ex, ey, sq * 0.14f, head)
-            head.color = Color.WHITE; head.textSize = sq * 0.22f; head.textAlign = Paint.Align.CENTER
-            canvas.drawText("${idx + 1}", ex, ey + sq * 0.08f, head)
+            canvas.drawCircle(ex, ey, sq * 0.2f, head)
+            head.color = Color.WHITE; head.textSize = sq * 0.3f; head.textAlign = Paint.Align.CENTER
+            canvas.drawText("${idx + 1}", ex, ey + sq * 0.105f, head)
         }
     }
 }
