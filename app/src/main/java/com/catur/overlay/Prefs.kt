@@ -23,4 +23,7 @@ object Prefs {
     fun saveDepth(c: Context, d: Int) = sp(c).edit().putInt("depth", d).apply()
     fun whiteBottom(c: Context) = sp(c).getBoolean("wb", true)
     fun saveWhiteBottom(c: Context, b: Boolean) = sp(c).edit().putBoolean("wb", b).apply()
+
+    fun getInt(c: Context, k: String, d: Int) = sp(c).getInt(k, d)
+    fun putInt(c: Context, k: String, v: Int) = sp(c).edit().putInt(k, v).apply()
 }

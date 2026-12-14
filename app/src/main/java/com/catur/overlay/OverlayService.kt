@@ -31,18 +31,29 @@ class OverlayService : Service() {
     private lateinit var panel: LinearLayout
     private lateinit var status: TextView
     private lateinit var mini: TextView
-    private val closeRun = Runnable { stopSelf() }
     private lateinit var arrows: ArrowView
     private lateinit var bubbleParams: WindowManager.LayoutParams
+    private lateinit var tapParams: WindowManager.LayoutParams
+    private var tapRoot: LinearLayout? = null
+    private var tapIcon: TextView? = null
+    private var tapLabel: TextView? = null
     private var calib: CalibrationView? = null
     private var engine: Engine? = null
 
+    private val speedNames = listOf("Sangat cepat", "Cepat", "Sedang", "Deep")
+    private val speedMs = listOf(300, 1000, 3000, 8000)
+    private val eloNames = listOf("Maks", "2800", "2200", "1700", "1320")
+    private val eloVals = listOf(0, 2800, 2200, 1700, 1320)
+    private val speedBtns = ArrayList<Button>()
+
     @Volatile private var analyzing = false
+    @Volatile private var oneShot = false
     @Volatile private var corners: FloatArray? = null
     @Volatile private var templates: List<Pair<Char, IntArray>> = emptyList()
     @Volatile private var whiteBottom = true
     @Volatile private var turnMode = 0 // 0 auto, 1 putih, 2 hitam
-    @Volatile private var depth = 14
+    @Volatile private var speedIdx = 1
+    @Volatile private var eloIdx = 0
     private var lastStable: String? = null
     @Volatile private var lastAnalyzed: String? = null
     private var prevGrid: Array<CharArray>? = null
@@ -50,6 +61,7 @@ class OverlayService : Service() {
     private var lastBmp: Bitmap? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun round(color: String, r: Int) = GradientDrawable().apply { setColor(Color.parseColor(color)); cornerRadius = dp(r).toFloat() }
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -79,12 +91,15 @@ class OverlayService : Service() {
 
         corners = Prefs.corners(this)
         templates = Prefs.templates(this)
-        depth = Prefs.depth(this)
         whiteBottom = Prefs.whiteBottom(this)
+        speedIdx = Prefs.getInt(this, "speed", 1).coerceIn(0, 3)
+        eloIdx = Prefs.getInt(this, "elo", 0).coerceIn(0, eloVals.size - 1)
 
         bgThread = HandlerThread("vision").also { it.start() }
         bg = Handler(bgThread.looper)
         engine = Engine(this) { lines -> main.post { showLines(lines) } }
+        engine!!.elo = eloVals[eloIdx]
+        engine!!.onBest = { main.post { tapIcon?.text = "⚡" } }
         val ok = engine!!.start()
 
         buildUi()
@@ -108,16 +123,52 @@ class OverlayService : Service() {
         }
     }
 
+    private fun floatParams(x0: Int, y0: Int) = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+        gravity = Gravity.TOP or Gravity.START; x = x0; y = y0
+    }
+
     private fun btn(t: String, onClick: (Button) -> Unit) = Button(this).apply {
-        text = t; isAllCaps = false; textSize = 13f
+        text = t; isAllCaps = false; textSize = 12f; minimumHeight = dp(40); minHeight = dp(40)
         setOnClickListener { onClick(this) }
+    }
+
+    /** Membuat float bisa digeser; tap = onTap, tahan lama = onLong. */
+    private fun makeDraggable(handle: View, win: View, lp: WindowManager.LayoutParams, onTap: () -> Unit, onLong: (() -> Unit)?) {
+        var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
+        val longRun = Runnable { onLong?.invoke() }
+        handle.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false
+                    if (onLong != null) main.postDelayed(longRun, 1200)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (e.rawX - sx).toInt(); val dy = (e.rawY - sy).toInt()
+                    if (abs(dx) > 10 || abs(dy) > 10) { moved = true; main.removeCallbacks(longRun) }
+                    if (moved) { lp.x = ox + dx; lp.y = oy + dy; wm.updateViewLayout(win, lp) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(longRun)
+                    if (!moved) onTap()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun refreshSpeed() {
+        speedBtns.forEachIndexed { i, b -> b.text = (if (i == speedIdx) "● " else "") + speedNames[i]; b.alpha = if (i == speedIdx) 1f else 0.6f }
     }
 
     private fun buildUi() {
         arrows = ArrowView(this).also { it.corners = corners; it.whiteBottom = whiteBottom }
         wm.addView(arrows, overlayParams(false))
 
-        fun round(color: String, r: Int) = GradientDrawable().apply { setColor(Color.parseColor(color)); cornerRadius = dp(r).toFloat() }
         val bubble = TextView(this).apply {
             text = "♞"; textSize = 24f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
             background = round("#E6263238", 12)
@@ -134,15 +185,39 @@ class OverlayService : Service() {
         }
         status = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; text = "Siap" }
 
-        panel.addView(btn("▶ Mulai analisa") { b ->
+        fun label(t: String) = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; text = t }
+        panel.addView(label("Mesin: Stockfish 17"))
+        panel.addView(btn("Kekuatan: ${eloNames[eloIdx]}") { b ->
+            eloIdx = (eloIdx + 1) % eloVals.size
+            Prefs.putInt(this, "elo", eloIdx)
+            engine?.elo = eloVals[eloIdx]
+            b.text = "Kekuatan: ${eloNames[eloIdx]}"
+            lastAnalyzed = null
+        })
+        panel.addView(label("Kecepatan berpikir"))
+        for (rowStart in intArrayOf(0, 2)) {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (i in rowStart until rowStart + 2) {
+                val b = btn(speedNames[i]) {
+                    speedIdx = i; Prefs.putInt(this, "speed", i); refreshSpeed(); lastAnalyzed = null
+                }
+                speedBtns.add(b)
+                r.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            panel.addView(r)
+        }
+        refreshSpeed()
+
+        panel.addView(btn("👆 Analisa tap: MATI") { b -> setTap(tapRoot == null, b) })
+        panel.addView(btn("▶ Mulai analisa (otomatis)") { b ->
             analyzing = !analyzing
-            if (analyzing) { panel.visibility = View.GONE; updateMini() }
-            b.text = if (analyzing) "⏹ Hentikan analisa" else "▶ Mulai analisa"
+            if (analyzing) { oneShot = false; panel.visibility = View.GONE; updateMini() }
+            b.text = if (analyzing) "⏹ Hentikan analisa" else "▶ Mulai analisa (otomatis)"
             if (!analyzing) { arrows.setArrows(emptyList()); setStatus("Berhenti") }
             lastAnalyzed = null; lastStable = null
         })
         panel.addView(btn("📐 Atur papan (tarik sudut)") { showCalibration() })
-        panel.addView(btn("🎓 Pelajari bidak (posisi awal)") { learn() })
+        panel.addView(btn("🎓 Pelajari bidak (dekat posisi awal)") { learn() })
         panel.addView(btn(if (whiteBottom) "Putih di bawah" else "Hitam di bawah") { b ->
             whiteBottom = !whiteBottom
             Prefs.saveWhiteBottom(this, whiteBottom)
@@ -155,18 +230,6 @@ class OverlayService : Service() {
             b.text = "Giliran: " + listOf("Auto", "Putih", "Hitam")[turnMode]
             lastAnalyzed = null
         })
-        val dl = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; text = "Kedalaman (kecepatan): $depth" }
-        panel.addView(dl)
-        panel.addView(SeekBar(this).apply {
-            max = 18; progress = depth - 6
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
-                    depth = p + 6; dl.text = "Kedalaman (kecepatan): $depth"
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) { Prefs.saveDepth(this@OverlayService, depth); lastAnalyzed = null }
-            })
-        })
         panel.addView(status)
         panel.addView(btn("✖ Tutup & hapus bubble") { stopSelf() })
 
@@ -176,32 +239,46 @@ class OverlayService : Service() {
         }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(row); addView(panel, LinearLayout.LayoutParams(dp(250), ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(row); addView(panel, LinearLayout.LayoutParams(dp(260), ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        bubbleParams = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
-            gravity = Gravity.TOP or Gravity.START; x = 20; y = 300
-        }
-        var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
-        bubble.setOnTouchListener { _, e ->
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = bubbleParams.x; oy = bubbleParams.y; moved = false; main.postDelayed(closeRun, 1200); true }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (e.rawX - sx).toInt(); val dy = (e.rawY - sy).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) { moved = true; main.removeCallbacks(closeRun) }
-                    if (moved) { bubbleParams.x = ox + dx; bubbleParams.y = oy + dy; wm.updateViewLayout(root, bubbleParams) }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    main.removeCallbacks(closeRun)
-                    if (!moved) { panel.visibility = if (panel.visibility == View.GONE) View.VISIBLE else View.GONE; updateMini() }
-                    true
-                }
-                else -> false
-            }
-        }
+        bubbleParams = floatParams(20, 300)
+        makeDraggable(bubble, root, bubbleParams, {
+            panel.visibility = if (panel.visibility == View.GONE) View.VISIBLE else View.GONE
+            updateMini()
+        }, { stopSelf() })
         wm.addView(root, bubbleParams)
+    }
+
+    /** Float kecil "analisa tap": sekali tap = satu kali analisa. */
+    private fun setTap(on: Boolean, b: Button?) {
+        if (on && tapRoot == null) {
+            val icon = TextView(this).apply {
+                text = "⚡"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+                background = round("#E6D84315", 12)
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            }
+            val lab = TextView(this).apply {
+                setTextColor(Color.WHITE); textSize = 13f; visibility = View.GONE
+                setPadding(dp(8), dp(4), dp(8), dp(4)); background = round("#CC000000", 8)
+            }
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(icon); addView(lab)
+            }
+            tapIcon = icon; tapLabel = lab; tapRoot = r
+            tapParams = floatParams(20, 520)
+            makeDraggable(icon, r, tapParams, { analyzeOnce() }, null)
+            wm.addView(r, tapParams)
+        } else if (!on && tapRoot != null) {
+            try { wm.removeView(tapRoot) } catch (_: Exception) {}
+            tapRoot = null; tapIcon = null; tapLabel = null
+            if (!analyzing) arrows.setArrows(emptyList())
+            oneShot = false
+        }
+        b?.text = "👆 Analisa tap: ${if (on) "NYALA" else "MATI"}"
+        panel.visibility = View.GONE
+        updateMini()
+        if (on) setStatus("Tap ⚡ untuk analisa posisi sekarang")
     }
 
     private fun setStatus(t: String) { main.post { status.text = t; updateMini() } }
@@ -227,19 +304,28 @@ class OverlayService : Service() {
     }
 
     // ---------- Capture & analisa ----------
+    private fun overlaps(lp: WindowManager.LayoutParams, v: View, c: FloatArray): Boolean {
+        val l = minOf(c[0], c[6]) - 80; val r = maxOf(c[2], c[4]) + 80
+        val t = minOf(c[1], c[3]) - 120; val b = maxOf(c[5], c[7]) + 80
+        return lp.x < r && lp.x + v.width > l && lp.y < b && lp.y + v.height > t
+    }
+
     private fun grab(): Bitmap? {
         val c = corners
         var hideRoot = false
+        var hideTap = false
         if (c != null) {
-            val l = minOf(c[0], c[6]) - 80; val r = maxOf(c[2], c[4]) + 80
-            val t = minOf(c[1], c[3]) - 120; val b = maxOf(c[5], c[7]) + 80
-            val rl = bubbleParams.x; val rt = bubbleParams.y
-            hideRoot = rl < r && rl + root.width > l && rt < b && rt + root.height > t
+            hideRoot = overlaps(bubbleParams, root, c)
+            tapRoot?.let { hideTap = overlaps(tapParams, it, c) }
         }
-        main.post { arrows.visibility = View.INVISIBLE; if (hideRoot) root.visibility = View.INVISIBLE }
+        main.post {
+            arrows.visibility = View.INVISIBLE
+            if (hideRoot) root.visibility = View.INVISIBLE
+            if (hideTap) tapRoot?.visibility = View.INVISIBLE
+        }
         Thread.sleep(220)
         val img = reader?.acquireLatestImage()
-        main.post { arrows.visibility = View.VISIBLE; root.visibility = View.VISIBLE }
+        main.post { arrows.visibility = View.VISIBLE; root.visibility = View.VISIBLE; tapRoot?.visibility = View.VISIBLE }
         if (img == null) return lastBmp
         try {
             val pl = img.planes[0]
@@ -265,7 +351,7 @@ class OverlayService : Service() {
             templates = t
             Prefs.saveTemplates(this, t)
             lastAnalyzed = null
-            setStatus("Bidak dipelajari ✓ (${t.size} templat). Tekan Mulai analisa")
+            setStatus("Bidak dipelajari ✓ (${t.size} templat)")
         }
     }
 
@@ -276,16 +362,22 @@ class OverlayService : Service() {
         }
     }
 
-    private fun process() {
+    /** Ambil layar lalu baca papan; null jika gagal (status sudah diisi). */
+    private fun readBoard(): Array<CharArray>? {
         val c = corners
-        if (c == null || templates.isEmpty()) { setStatus("Atur papan & pelajari bidak dulu"); return }
-        if (engine?.ready != true) { setStatus("Mesin Stockfish belum siap / gagal jalan"); return }
-        val bmp = grab() ?: return
+        if (c == null || templates.isEmpty()) { setStatus("Atur papan & pelajari bidak dulu"); return null }
+        if (engine?.ready != true) { setStatus("Mesin Stockfish belum siap / gagal jalan"); return null }
+        val bmp = grab() ?: run { setStatus("Gagal capture layar"); return null }
         val g = BoardVision.grid(BoardVision.features(BoardVision.warp(bmp, c)), templates, whiteBottom)
         val key = BoardVision.fen(g)
-        if (key.count { it == 'k' } != 1 || key.count { it == 'K' } != 1) { setStatus("Papan tidak terbaca, cek sudut/bidak"); return }
-        if (key != lastStable) { lastStable = key; return }
-        if (key == lastAnalyzed) return
+        if (key.count { it == 'k' } != 1 || key.count { it == 'K' } != 1) {
+            setStatus("Papan tidak terbaca, cek sudut/bidak"); return null
+        }
+        return g
+    }
+
+    private fun startSearch(g: Array<CharArray>) {
+        val key = BoardVision.fen(g)
         turn = when (turnMode) {
             1 -> 'w'
             2 -> 'b'
@@ -296,12 +388,37 @@ class OverlayService : Service() {
             }
         }
         lastAnalyzed = key; prevGrid = g
-        engine?.search("$key $turn - - 0 1", depth)
+        engine?.search("$key $turn - - 0 1", speedMs[speedIdx])
+    }
+
+    private fun process() {
+        val g = readBoard() ?: return
+        val key = BoardVision.fen(g)
+        if (key != lastStable) { lastStable = key; return }
+        if (key == lastAnalyzed) return
+        startSearch(g)
+    }
+
+    /** Dipanggil saat float ⚡ ditekan: satu kali analisa, tidak otomatis. */
+    private fun analyzeOnce() {
+        main.post { tapIcon?.text = "⏳"; tapLabel?.text = " ... "; tapLabel?.visibility = View.VISIBLE }
+        bg.post {
+            try {
+                val g = readBoard()
+                if (g == null) { main.post { tapIcon?.text = "⚡"; tapLabel?.visibility = View.GONE }; return@post }
+                oneShot = true
+                main.post { arrows.setArrows(emptyList()) }
+                startSearch(g)
+            } catch (e: Exception) {
+                setStatus("Error: ${e.message}")
+                main.post { tapIcon?.text = "⚡" }
+            }
+        }
     }
 
     private fun showLines(lines: List<Line>) {
         val best = lines.firstOrNull() ?: return
-        if (!analyzing) return
+        if (!analyzing && !oneShot) return
         arrows.setArrows(lines.map { l ->
             val d = best.cp - l.cp
             Pair(l.move, if (d <= 25) 0 else if (d <= 90) 1 else 2)
@@ -310,14 +427,15 @@ class OverlayService : Service() {
         val evs = if (abs(best.cp) >= 9000) "Mat" else String.format("%+.2f", ev / 100.0)
         setStatus("Eval $evs (d${best.depth}) giliran ${if (turn == 'w') "Putih" else "Hitam"}\n" +
             lines.joinToString("\n") { "${it.pv}. ${it.move}" })
+        tapLabel?.let { it.text = " ★ ${best.move}  $evs "; it.visibility = View.VISIBLE }
     }
 
     override fun onDestroy() {
         analyzing = false
-        main.removeCallbacks(closeRun)
         try { bg.removeCallbacksAndMessages(null); bgThread.quitSafely() } catch (_: Exception) {}
         try { wm.removeView(root) } catch (_: Exception) {}
         try { wm.removeView(arrows) } catch (_: Exception) {}
+        try { tapRoot?.let { wm.removeView(it) } } catch (_: Exception) {}
         try { calib?.let { wm.removeView(it) } } catch (_: Exception) {}
         engine?.quit()
         try { vdisplay?.release(); reader?.close(); projection?.stop() } catch (_: Exception) {}
