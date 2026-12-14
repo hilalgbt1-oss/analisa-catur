@@ -47,7 +47,7 @@ class OverlayService : Service() {
     private val eloVals = listOf(0, 2800, 2200, 1700, 1320)
     private val speedBtns = ArrayList<Button>()
 
-    @Volatile private var analyzing = false
+    @Volatile private var analyzing = true
     @Volatile private var oneShot = false
     @Volatile private var manual: FloatArray? = null // sudut hasil atur manual
     @Volatile private var orientMode = 0 // 0 auto, 1 putih di bawah, 2 hitam di bawah
@@ -70,6 +70,7 @@ class OverlayService : Service() {
     @Volatile private var seenSeq = -1L
     private var lastScan = 0L
     @Volatile private var hasArrows = false
+    @Volatile private var boardOk = false
     @Volatile private var panelOpen = false
     private val settle = Runnable { seenSeq = seq }
     @Volatile private var sigRef: IntArray? = null
@@ -242,7 +243,7 @@ class OverlayService : Service() {
         refreshSpeed()
 
         panel.addView(btn("👆 Analisa tap: MATI") { b -> setTap(tapRoot == null, b) })
-        panel.addView(btn("▶ Mulai analisa (otomatis)") { b ->
+        panel.addView(btn(if (analyzing) "⏹ Hentikan analisa" else "▶ Mulai analisa (otomatis)") { b ->
             analyzing = !analyzing
             if (analyzing) { oneShot = false; panel.visibility = View.GONE; updateMini() }
             b.text = if (analyzing) "⏹ Hentikan analisa" else "▶ Mulai analisa (otomatis)"
@@ -359,7 +360,7 @@ class OverlayService : Service() {
 
     /** Saat panah tampil: cek murah apakah ada bidak yang bergerak, tanpa menyembunyikan panah. */
     private fun boardChanged(): Boolean {
-        if (SystemClock.uptimeMillis() - lastShow < 300) return false
+        if (SystemClock.uptimeMillis() - lastShow < 110) return false
         val now = boardSig() ?: return false
         val ref = sigRef
         if (ref == null) { sigRef = now; return false }
@@ -444,13 +445,13 @@ class OverlayService : Service() {
                     if (hasArrows && !dirty) {
                         // panah tetap tampil selama papan tidak berubah; begitu bidak gerak langsung hapus & analisa
                         if (boardChanged()) { clearArrows(); lastScan = now; dirty = true; process() }
-                    } else if (dirty || seq != seenSeq || now - lastScan > 4000) {
+                    } else if (dirty || seq != seenSeq || now - lastScan > (if (boardOk) 4000 else 250)) {
                         lastScan = now
                         process()
                     }
                 }
             } catch (e: Exception) { setStatus("Error: ${e.message}") }
-            bg.postDelayed(this, 100)
+            bg.postDelayed(this, 60)
         }
     }
 
@@ -484,7 +485,12 @@ class OverlayService : Service() {
         whiteBottom = when (orientMode) {
             1 -> true
             2 -> false
-            else -> autoWhite ?: Vision.whiteAtBottom(raw).also { autoWhite = it }
+            else -> {
+                var cnt = 0
+                for (row in raw) for (ch in row) if (ch != '.') cnt++
+                if (autoWhite == null || cnt >= 30) autoWhite = Vision.whiteAtBottom(raw)
+                autoWhite!!
+            }
         }
         main.post { arrows.whiteBottom = whiteBottom }
         val grid = if (whiteBottom) raw else Vision.rotate(raw)
@@ -529,13 +535,14 @@ class OverlayService : Service() {
 
     private fun process() {
         var g = readBoard()
-        if (g == null) { clearArrows(); lastStable = null; lastAnalyzed = null; dirty = false; return }
+        if (g == null) { boardOk = false; clearArrows(); lastStable = null; lastAnalyzed = null; dirty = false; return }
+        boardOk = true
         var key = Vision.fen(g)
         if (key != lastStable) {
             // konfirmasi cepat: baca ulang sekali supaya animasi langkah selesai
             lastStable = key
             if (key != lastAnalyzed) clearArrows()
-            Thread.sleep(50)
+            Thread.sleep(40)
             g = readBoard()
             if (g == null) { clearArrows(); lastStable = null; lastAnalyzed = null; dirty = false; return }
             val k2 = Vision.fen(g)

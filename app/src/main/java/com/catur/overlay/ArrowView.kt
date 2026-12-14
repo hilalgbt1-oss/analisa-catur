@@ -42,20 +42,20 @@ class ArrowView(ctx: Context) : View(ctx) {
             val len = hypot(dx, dy)
             if (len < 1f) continue
             val ux = dx / len; val uy = dy / len
-            val hl = sq * 0.62f
-            val sw0 = sq * (0.34f - 0.06f * idx)
+            val hl = sq * 0.5f
+            val sw0 = sq * (0.2f - 0.035f * idx)
             val sx = a[0] + ux * sq * 0.18f; val sy = a[1] + uy * sq * 0.18f
             val ex = b[0] - ux * hl; val ey = b[1] - uy * hl
-            val hw = sq * 0.46f
+            val hw = sq * 0.3f
             val path = Path()
             path.moveTo(b[0] + ux * sq * 0.02f, b[1] + uy * sq * 0.02f)
             path.lineTo(ex - uy * hw, ey + ux * hw)
             path.lineTo(ex + uy * hw, ey - ux * hw)
             path.close()
             // garis tepi gelap supaya warna tetap jelas di papan apa pun
-            shaft.color = Color.argb(150, 0, 0, 0); shaft.strokeWidth = sw0 + sq * 0.07f
+            shaft.color = Color.argb(150, 0, 0, 0); shaft.strokeWidth = sw0 + sq * 0.05f
             canvas.drawLine(sx, sy, ex, ey, shaft)
-            head.color = Color.argb(150, 0, 0, 0); head.style = Paint.Style.STROKE; head.strokeWidth = sq * 0.07f; head.strokeJoin = Paint.Join.ROUND
+            head.color = Color.argb(150, 0, 0, 0); head.style = Paint.Style.STROKE; head.strokeWidth = sq * 0.05f; head.strokeJoin = Paint.Join.ROUND
             canvas.drawPath(path, head)
             head.style = Paint.Style.FILL
             shaft.color = col; shaft.strokeWidth = sw0
@@ -64,9 +64,9 @@ class ArrowView(ctx: Context) : View(ctx) {
             canvas.drawPath(path, head)
             // nomor urutan langkah
             head.color = Color.BLACK
-            canvas.drawCircle(ex, ey, sq * 0.2f, head)
-            head.color = Color.WHITE; head.textSize = sq * 0.3f; head.textAlign = Paint.Align.CENTER
-            canvas.drawText("${idx + 1}", ex, ey + sq * 0.105f, head)
+            canvas.drawCircle(ex, ey, sq * 0.16f, head)
+            head.color = Color.WHITE; head.textSize = sq * 0.24f; head.textAlign = Paint.Align.CENTER
+            canvas.drawText("${idx + 1}", ex, ey + sq * 0.085f, head)
         }
     }
 }
