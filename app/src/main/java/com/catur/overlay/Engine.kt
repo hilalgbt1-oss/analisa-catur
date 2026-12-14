@@ -12,6 +12,7 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
     private var w: BufferedWriter? = null
     private val lines = HashMap<Int, Line>()
     private var pending: Pair<String, Int>? = null
+    @Volatile var ready = false
 
     fun start(): Boolean = try {
         val path = ctx.applicationInfo.nativeLibraryDir + "/libstockfish.so"
@@ -43,6 +44,7 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
     }
 
     private fun handle(l: String) {
+        if (l == "uciok") { ready = true; return }
         if (l == "readyok") {
             val pd = synchronized(lines) {
                 val x = pending; pending = null
