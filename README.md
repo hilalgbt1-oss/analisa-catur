@@ -10,13 +10,13 @@ Memakai Stockfish 17 (MultiPV 3). Panah: 🟢 bagus, 🟡 lumayan, 🔴 kurang b
 Hanya HP arm64 (hampir semua HP Android modern).
 
 ## Cara pakai
-1. Buka app, beri izin overlay + rekam layar.
-2. Buka papan catur (video/app) di **posisi awal**, tekan bubble ♞.
-3. **📐 Atur papan**: tarik 4 titik ke sudut papan (kiri-atas, kanan-atas, kanan-bawah, kiri-bawah) → SIMPAN.
-4. Atur "Putih/Hitam di bawah" sesuai tampilan, lalu **🎓 Pelajari bidak**.
-5. Buka video/papan sampai posisi yang mau dianalisa, tekan **▶ Mulai analisa**.
+1. Buka app, beri izin overlay + rekam layar (pilih seluruh layar).
+2. Buka papan catur, tekan bubble ♞.
+3. Pilih **▶ Mulai analisa** (otomatis, scan tiap ada perubahan) atau **👆 Analisa tap**.
+
+Panah: 1 hijau (terbaik), 2 kuning, 3 merah.
+Kalau deteksi meleset: **📐 Atur manual**. Kalau warna/giliran salah: tombol **Bawah** / **Giliran**.
 
 ## Batasan
-- Pengenalan bidak memakai template dari posisi awal; ganti tema/video → ulangi Pelajari.
-- Panah disembunyikan sesaat (±0,2 dtk) saat capture, jadi ada kedipan kecil.
-- Mode portrait saja. Castling/en passant tidak dideteksi.
+- Pengenalan bidak memakai model kecil yang dilatih dari bidak 2D gaya umum; bidak 3D atau tema sangat unik bisa salah baca.
+- Mode portrait. En passant tidak dideteksi.

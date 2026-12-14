@@ -12,16 +12,15 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
     private var w: BufferedWriter? = null
     private val lines = HashMap<Int, Line>()
     private var pending: Pair<String, Int>? = null
-    @Volatile var ready = false
     @Volatile var elo = 0 // 0 = kekuatan penuh
-    @Volatile var onBest: (() -> Unit)? = null
+    @Volatile var onBest: ((Boolean) -> Unit)? = null
 
     fun start(): Boolean = try {
         val path = ctx.applicationInfo.nativeLibraryDir + "/libstockfish.so"
         val p = ProcessBuilder(path).redirectErrorStream(true).start()
         proc = p
         w = BufferedWriter(OutputStreamWriter(p.outputStream))
-        Thread { p.inputStream.bufferedReader().forEachLine { handle(it) } }.start()
+        Thread { try { p.inputStream.bufferedReader().forEachLine { handle(it) } } catch (_: Exception) {} }.start()
         send("uci")
         send("setoption name Threads value 2")
         send("setoption name Hash value 64")
@@ -35,6 +34,8 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
     }
 
     fun search(fen: String, ms: Int) {
+        // nyalakan lagi kalau proses mati
+        if (proc?.isAlive != true) start()
         synchronized(lines) { pending = Pair(fen, ms) }
         send("stop")
         send("isready")
@@ -46,10 +47,9 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
     }
 
     private fun handle(l: String) {
-        if (l == "uciok") { ready = true; return }
         if (l.startsWith("bestmove")) {
             val stale = synchronized(lines) { pending != null }
-            if (!stale) onBest?.invoke()
+            if (!stale) onBest?.invoke(synchronized(lines) { lines.isNotEmpty() })
             return
         }
         if (l == "readyok") {
@@ -67,6 +67,7 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
             return
         }
         if (!l.startsWith("info") || !l.contains(" pv ") || !l.contains(" score ") || l.contains("bound")) return
+        if (synchronized(lines) { pending != null }) return // sisa pencarian lama
         val t = l.split(" ")
         fun after(k: String): String? { val i = t.indexOf(k); return if (i < 0) null else t.getOrNull(i + 1) }
         val depth = after("depth")?.toIntOrNull() ?: return
