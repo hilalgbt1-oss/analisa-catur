@@ -78,6 +78,19 @@ class OverlayService : Service() {
     @Volatile private var readSig: IntArray? = null
     @Volatile private var corners: FloatArray? = null
     @Volatile private var lastShow = 0L
+    @Volatile private var forceFull = true
+    private var baseRaw: Array<CharArray>? = null
+    private var baseSig: IntArray? = null
+    private var snapPrev: Array<CharArray>? = null
+    private var rejKey: String? = null
+    private var rejCount = 0
+    private var rejSince = 0L
+    private var regX = 0
+    private var regY = 0
+    private var regW = 0
+    private var regH = 0
+
+    private fun resetBase() { baseRaw = null; baseSig = null; snapPrev = null; rejKey = null; forceFull = true }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun round(color: String, r: Int) = GradientDrawable().apply { setColor(Color.parseColor(color)); cornerRadius = dp(r).toFloat() }
@@ -267,7 +280,7 @@ class OverlayService : Service() {
         })
         panel.addView(btn("🔄 Deteksi ulang papan (otomatis)") {
             manual = null; Prefs.putInt(this, "manual", 0)
-            bg.post { board = null; autoWhite = null; prevGrid = null }
+            bg.post { board = null; autoWhite = null; prevGrid = null; resetBase() }
             clearArrows(); rescan(); setStatus("Deteksi papan otomatis")
         })
         panel.addView(btn("📐 Atur manual (kalau auto meleset)") { showCalibration() })
@@ -327,7 +340,7 @@ class OverlayService : Service() {
 
     private fun setStatus(t: String) { main.post { if (status.text.toString() != t) { status.text = t; updateMini(); settleSoon() } } }
     private fun settleSoon() { main.removeCallbacks(settle); main.postDelayed(settle, 100) }
-    private fun rescan() { lastAnalyzed = null; dirty = true }
+    private fun rescan() { lastAnalyzed = null; forceFull = true; dirty = true }
     private fun clearArrows() {
         if (hasArrows) {
             hasArrows = false; sigRef = null; refDue = SystemClock.uptimeMillis() + 90
@@ -442,6 +455,54 @@ class OverlayService : Service() {
         return out
     }
 
+    /** Ambil hanya area papan sebagai gambar abu-abu (jauh lebih cepat dari seluruh layar). */
+    private fun grabRegion(b: Vision.Board): IntArray? {
+        val c = arrows.corners
+        val hideRoot = overlaps(bubbleParams, root, c)
+        val hideTap = tapRoot?.let { overlaps(tapParams, it, c) } ?: false
+        val hideArrows = hasArrows
+        if (hideRoot || hideTap || hideArrows) {
+            main.post {
+                if (hideArrows) arrows.alpha = 0f
+                if (hideRoot) root.alpha = 0f
+                if (hideTap) tapRoot?.alpha = 0f
+            }
+            Thread.sleep(45)
+        }
+        var out: IntArray? = null
+        try {
+            synchronized(frameLock) {
+                val img = held ?: return@synchronized
+                val pl = img.planes[0]
+                val buf = pl.buffer
+                val ps = pl.pixelStride; val rs = pl.rowStride
+                val x0 = maxOf(0, Math.floor(b.x.toDouble()).toInt() - 2)
+                val y0 = maxOf(0, Math.floor(b.y.toDouble()).toInt() - 2)
+                val x1 = minOf(img.width, Math.ceil((b.x + 8 * b.s).toDouble()).toInt() + 2)
+                val y1 = minOf(img.height, Math.ceil((b.y + 8 * b.s).toDouble()).toInt() + 2)
+                val w = x1 - x0; val h = y1 - y0
+                if (w <= 0 || h <= 0) return@synchronized
+                val g = IntArray(w * h)
+                val row = ByteArray(w * ps)
+                for (y in 0 until h) {
+                    buf.position((y0 + y) * rs + x0 * ps)
+                    buf.get(row, 0, w * ps)
+                    var k = y * w; var i = 0
+                    while (i < w * ps) {
+                        g[k++] = ((row[i].toInt() and 255) * 30 + (row[i + 1].toInt() and 255) * 59 + (row[i + 2].toInt() and 255) * 11) / 100
+                        i += ps
+                    }
+                }
+                regX = x0; regY = y0; regW = w; regH = h
+                val ex = b.x + 8 * b.s; val ey = b.y + 8 * b.s
+                readSig = sigOf(img, floatArrayOf(b.x, b.y, ex, b.y, ex, ey, b.x, ey))
+                out = g
+            }
+        } catch (_: Exception) { out = null }
+        main.post { arrows.alpha = 1f; root.alpha = 1f; tapRoot?.alpha = 1f; settleSoon() }
+        return out
+    }
+
     private fun gray(b: Bitmap): IntArray {
         val px = IntArray(b.width * b.height)
         b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
@@ -463,7 +524,7 @@ class OverlayService : Service() {
                         // bidak bergerak: hapus panah lama seketika lalu analisa posisi baru
                         clearArrows(); lastScan = now; process()
                     } else if (now - lastScan > (if (hasArrows) 3000 else 1200)) {
-                        lastScan = now; process() // jaring pengaman
+                        lastScan = now; forceFull = true; process() // jaring pengaman (baca penuh)
                     }
                 }
             } catch (e: Exception) { setStatus("Error: ${e.message}") }
@@ -473,45 +534,89 @@ class OverlayService : Service() {
 
     /** Ambil layar lalu baca papan (g[0] = rank 8); null jika gagal. */
     private fun readBoard(): Array<CharArray>? {
-        val bmp = grab() ?: run { setStatus("Gagal capture layar"); return null }
         val m = manual
-        val raw: Array<CharArray>
-        if (m != null) {
-            val n = 768f
-            val mx = Matrix()
-            mx.setPolyToPoly(m, 0, floatArrayOf(0f, 0f, n, 0f, n, n, 0f, n), 0, 4)
-            val sq = Bitmap.createBitmap(768, 768, Bitmap.Config.ARGB_8888)
-            Canvas(sq).drawBitmap(bmp, mx, Paint(Paint.FILTER_BITMAP_FLAG))
-            raw = vision.read(gray(sq), 768, 768, Vision.Board(0f, 0f, 96f))
-            corners = m; main.post { arrows.corners = m }
-        } else {
-            val g = gray(bmp)
-            var b = board
-            if (b == null || !Vision.present(g, bmp.width, bmp.height, b)) {
-                b = Vision.detect(g, bmp.width, bmp.height)
-                autoWhite = null
+        var raw: Array<CharArray>? = null
+        var sigNow: IntArray? = null
+        val b0 = board
+        // jalur cepat: hanya petak yang berubah yang dikenali ulang
+        if (m == null && b0 != null && !forceFull && baseRaw != null && baseSig != null) {
+            val gr = grabRegion(b0)
+            if (gr != null) {
+                val bb = Vision.Board(b0.x - regX, b0.y - regY, b0.s)
+                val cur = readSig
+                if (cur != null && Vision.present(gr, regW, regH, bb)) {
+                    val base = baseSig!!
+                    val mask = BooleanArray(64)
+                    for (sq in 0 until 64) {
+                        var d = 0
+                        for (j in 0 until 9) d += abs(cur[sq * 9 + j] - base[sq * 9 + j])
+                        mask[sq] = d >= 20
+                    }
+                    raw = vision.readMasked(gr, regW, regH, bb, mask, baseRaw!!)
+                    sigNow = cur
+                }
             }
-            board = b
-            if (b == null) { setStatus("Papan tidak ketemu di layar"); return null }
-            raw = vision.read(g, bmp.width, bmp.height, b)
-            val x1 = b.x + 8 * b.s; val y1 = b.y + 8 * b.s
-            val c = floatArrayOf(b.x, b.y, x1, b.y, x1, y1, b.x, y1)
-            corners = c; main.post { arrows.corners = c }
         }
+        if (raw == null) {
+            val bmp = grab() ?: run { setStatus("Gagal capture layar"); return null }
+            if (m != null) {
+                val n = 768f
+                val mx = Matrix()
+                mx.setPolyToPoly(m, 0, floatArrayOf(0f, 0f, n, 0f, n, n, 0f, n), 0, 4)
+                val sq = Bitmap.createBitmap(768, 768, Bitmap.Config.ARGB_8888)
+                Canvas(sq).drawBitmap(bmp, mx, Paint(Paint.FILTER_BITMAP_FLAG))
+                raw = vision.read(gray(sq), 768, 768, Vision.Board(0f, 0f, 96f))
+                corners = m; main.post { arrows.corners = m }
+            } else {
+                val g = gray(bmp)
+                var b = board
+                var detected = false
+                if (b == null || !Vision.present(g, bmp.width, bmp.height, b)) {
+                    b = Vision.detect(g, bmp.width, bmp.height)
+                    autoWhite = null
+                    detected = true
+                    resetBase()
+                }
+                board = b
+                if (b == null) { setStatus("Papan tidak ketemu di layar"); return null }
+                raw = vision.read(g, bmp.width, bmp.height, b)
+                val x1 = b.x + 8 * b.s; val y1 = b.y + 8 * b.s
+                val c = floatArrayOf(b.x, b.y, x1, b.y, x1, y1, b.x, y1)
+                // tanda tangan dasar hanya valid jika papan sudah dikenal sebelum capture ini
+                sigNow = if (detected) null else readSig
+                corners = c; main.post { arrows.corners = c }
+            }
+            forceFull = false
+        }
+        val rawGrid = raw!!
         whiteBottom = when (orientMode) {
             1 -> true
             2 -> false
             else -> {
                 var cnt = 0
-                for (row in raw) for (ch in row) if (ch != '.') cnt++
-                if (autoWhite == null || cnt >= 30) autoWhite = Vision.whiteAtBottom(raw)
+                for (row in rawGrid) for (ch in row) if (ch != '.') cnt++
+                if (autoWhite == null || cnt >= 30) autoWhite = Vision.whiteAtBottom(rawGrid)
                 autoWhite!!
             }
         }
         main.post { arrows.whiteBottom = whiteBottom }
-        val grid = if (whiteBottom) raw else Vision.rotate(raw)
+        var grid = if (whiteBottom) rawGrid else Vision.rotate(rawGrid)
         val bad = Vision.problem(grid)
-        if (bad != null) { setStatus("Posisi belum terbaca: $bad"); return null }
+        if (bad != null) { setStatus("Posisi belum terbaca: $bad"); forceFull = true; return null }
+        // perbaiki salah baca 1 petak memakai aturan langkah sah dari posisi sebelumnya
+        val sn = Rules.snap(snapPrev, grid)
+        if (sn !== grid && Vision.fen(sn) != Vision.fen(grid) && Vision.problem(sn) == null) {
+            val fk = Vision.fen(grid)
+            val nowMs = SystemClock.uptimeMillis()
+            if (fk == rejKey) rejCount++ else { rejKey = fk; rejCount = 1; rejSince = nowMs }
+            if (rejCount >= 3 && nowMs - rejSince > 1500) { rejKey = null } // perubahan menetap (mis. papan editor): terima apa adanya
+            else grid = sn
+        } else rejKey = null
+        snapPrev = grid
+        if (m == null) {
+            baseRaw = if (whiteBottom) grid else Vision.rotate(grid)
+            baseSig = sigNow
+        }
         return grid
     }
 
@@ -552,7 +657,7 @@ class OverlayService : Service() {
     private fun process() {
         dirty = false
         var g = readBoard()
-        if (g == null) { boardOk = false; clearArrows(); lastStable = null; lastAnalyzed = null; return }
+        if (g == null) { boardOk = false; clearArrows(); lastStable = null; lastAnalyzed = null; forceFull = true; return }
         boardOk = true
         var key = Vision.fen(g)
         if (key == lastAnalyzed) { lastStable = key; sigRef = null; refDue = SystemClock.uptimeMillis() + 90; return }
@@ -561,7 +666,7 @@ class OverlayService : Service() {
         var tries = 0
         while (tries < 5) {
             val rs = readSig
-            Thread.sleep(35)
+            Thread.sleep(30)
             val cur = boardSig()
             if (rs != null && cur != null && sigDiff(rs, cur) == 0) break
             val g2 = readBoard()

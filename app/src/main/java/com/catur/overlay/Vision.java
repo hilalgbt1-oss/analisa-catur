@@ -233,7 +233,18 @@ public final class Vision {
         return o;
     }
 
-    private char classify(float[] c) {
+    /** Petak kosong: bagian tengah rata (tanpa gambar bidak). */
+    private static boolean flat(float[] c) {
+        float mn = 9f, mx = -9f;
+        for (int y = 8; y < 24; y++) for (int x = 8; x < 24; x++) {
+            float v = c[y * 32 + x];
+            if (v < mn) mn = v;
+            if (v > mx) mx = v;
+        }
+        return mx - mn < 0.05f;
+    }
+
+    private float[] probs(float[] c) {
         float[] ring = new float[256];
         int n = 0;
         for (int y : new int[]{0, 1, 30, 31}) for (int x = 0; x < 32; x++) ring[n++] = c[y * 32 + x];
@@ -247,8 +258,28 @@ public final class Vision {
         a = dense(a, p[6], p[7]);
         for (int i = 0; i < a.length; i++) if (a[i] < 0) a[i] = 0;
         a = dense(a, p[8], p[9]);
+        float mx = a[0];
+        for (int i = 1; i < 13; i++) if (a[i] > mx) mx = a[i];
+        float sum = 0;
+        for (int i = 0; i < 13; i++) { a[i] = (float) Math.exp(a[i] - mx); sum += a[i]; }
+        for (int i = 0; i < 13; i++) a[i] /= sum;
+        return a;
+    }
+
+    /** Kenali satu petak: petak rata = kosong; selain itu 3 sampel sedikit bergeser, hasilnya digabung. */
+    private char classifyAt(int[] g, int w, int h, float x0, float y0, float s) {
+        float[] c = cell(g, w, h, x0, y0, s);
+        if (flat(c)) return '.';
+        float[] pr = probs(c);
+        float j = s / 64f;
+        float[] p1 = probs(cell(g, w, h, x0 + j, y0 + j, s));
+        float[] p2 = probs(cell(g, w, h, x0 - j, y0 - j, s));
         int best = 0;
-        for (int i = 1; i < 13; i++) if (a[i] > a[best]) best = i;
+        float bv = -1;
+        for (int i = 0; i < 13; i++) {
+            float v = 2 * pr[i] + p1[i] + p2[i];
+            if (v > bv) { bv = v; best = i; }
+        }
         return CLS.charAt(best);
     }
 
@@ -256,7 +287,15 @@ public final class Vision {
     public char[][] read(int[] gray, int w, int h, Board b) {
         char[][] o = new char[8][8];
         for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
-            o[r][c] = classify(cell(gray, w, h, b.x + c * b.s, b.y + r * b.s, b.s));
+            o[r][c] = classifyAt(gray, w, h, b.x + c * b.s, b.y + r * b.s, b.s);
+        return o;
+    }
+
+    /** Baca ulang hanya petak yang berubah (mask[r*8+c]); sisanya disalin dari hasil sebelumnya. */
+    public char[][] readMasked(int[] gray, int w, int h, Board b, boolean[] mask, char[][] prev) {
+        char[][] o = new char[8][8];
+        for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
+            o[r][c] = mask[r * 8 + c] ? classifyAt(gray, w, h, b.x + c * b.s, b.y + r * b.s, b.s) : prev[r][c];
         return o;
     }
 
