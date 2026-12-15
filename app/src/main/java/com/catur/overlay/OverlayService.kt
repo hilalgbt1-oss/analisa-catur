@@ -12,6 +12,7 @@ import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.*
 import android.widget.*
@@ -83,6 +84,16 @@ class OverlayService : Service() {
     @Volatile private var resultShown = true
     @Volatile private var lastFen: String? = null
     private val POISON = -100000
+    @Volatile private var autoPlay = false
+    @Volatile private var ponderKey: String? = null
+    @Volatile private var ponderAt = 0L
+    @Volatile private var lastGrid: Array<CharArray>? = null
+    @Volatile private var changeAt = 0L
+    @Volatile private var execKey: String? = null
+    @Volatile private var execMv: String? = null
+    @Volatile private var execAt = 0L
+    @Volatile private var execTries = 0
+    private var pressView: View? = null
     @Volatile private var refDue = 0L
     @Volatile private var readSig: IntArray? = null
     @Volatile private var corners: FloatArray? = null
@@ -146,6 +157,7 @@ class OverlayService : Service() {
         orientMode = Prefs.getInt(this, "orient", 0).coerceIn(0, 2)
         speedIdx = Prefs.getInt(this, "speed", 0).coerceIn(0, 3)
         fastMode = Prefs.getInt(this, "fast", 1) == 1
+        autoPlay = Prefs.getInt(this, "auto", 0) == 1
         eloIdx = Prefs.getInt(this, "elo", 0).coerceIn(0, eloVals.size - 1)
         vision = assets.open("model.bin").use { Vision(it) }
 
@@ -153,7 +165,7 @@ class OverlayService : Service() {
         bg = Handler(bgThread.looper)
         engine = Engine(this) { lines -> main.post { showLines(lines) } }
         engine!!.elo = eloVals[eloIdx]
-        engine!!.onFinal = { mv, cp, depth -> main.post { showFast(mv, cp, depth) } }
+        engine!!.onFinal = { mv, pm, cp, depth -> main.post { onFinalMain(mv, pm, cp, depth) } }
         engine!!.onBest = { hasLine -> resultShown = true; main.post {
             tapIcon?.text = "⚡"
             if (!hasLine) { tapLabel?.text = " Skakmat / pat "; setStatus("Tidak ada langkah (skakmat/pat)") }
@@ -274,13 +286,24 @@ class OverlayService : Service() {
             fastMode = !fastMode; Prefs.putInt(this, "fast", if (fastMode) 1 else 0)
             b.text = fastText(); clearArrows(); rescan()
         })
+        fun autoText() = if (autoPlay) "🤖 Jalankan otomatis: HIDUP" else "🤖 Jalankan otomatis: MATI"
+        panel.addView(btn(autoText()) { b ->
+            autoPlay = !autoPlay; Prefs.putInt(this, "auto", if (autoPlay) 1 else 0)
+            b.text = autoText(); execKey = null
+            if (autoPlay && !MoveService.enabled()) {
+                setStatus("Aktifkan layanan Aksesibilitas \"Catur Float\" agar bisa jalan sendiri")
+                openAccessibility()
+            }
+            if (autoPlay) rescan()
+        })
+        panel.addView(btn("♿ Buka pengaturan Aksesibilitas") { openAccessibility() })
 
         panel.addView(btn("👆 Analisa tap: MATI") { b -> setTap(tapRoot == null, b) })
         panel.addView(btn(if (analyzing) "⏹ Hentikan analisa" else "▶ Mulai analisa (otomatis)") { b ->
             analyzing = !analyzing
             if (analyzing) { oneShot = false; panel.visibility = View.GONE; updateMini() }
             b.text = if (analyzing) "⏹ Hentikan analisa" else "▶ Mulai analisa (otomatis)"
-            if (!analyzing) { clearArrows(); setStatus("Berhenti") }
+            if (!analyzing) { clearArrows(); engine?.stopPonder(); ponderKey = null; setStatus("Berhenti") }
             rescan()
         })
         val orientNames = listOf("Bawah: Auto", "Putih di bawah", "Hitam di bawah")
@@ -361,7 +384,7 @@ class OverlayService : Service() {
     private fun clearArrows() {
         if (hasArrows) {
             hasArrows = false; ovMask = BooleanArray(64); ovAny = false; ovRef = null; refDue = SystemClock.uptimeMillis() + 90
-            main.post { arrows.setArrows(emptyList()); settleSoon() }
+            main.post { arrows.setArrows(emptyList()); removePress(); settleSoon() }
         }
     }
 
@@ -598,12 +621,21 @@ class OverlayService : Service() {
                 val now = SystemClock.uptimeMillis()
                 if (analyzing && !panelOpen && calib == null) {
                     if (!boardOk || dirty) {
-                        if (dirty || now - lastScan > 250) { lastScan = now; process() }
+                        if (dirty || now - lastScan > 250) { lastScan = now; changeAt = 0; process() }
                     } else if (boardChanged()) {
-                        lastScan = now; process() // bidak bergerak: baca ulang & analisa seketika
+                        changeAt = now - 16; lastScan = now; process() // bidak bergerak: baca ulang & analisa seketika
                     } else if (now - lastScan > (if (hasArrows) 5000 else 1200)) {
-                        lastScan = now; forceFull = true; process() // jaring pengaman (baca penuh)
+                        lastScan = now; changeAt = 0; forceFull = true; process() // jaring pengaman (baca penuh)
                     }
+                    // jalankan otomatis: ulangi ketukan kalau langkah belum terjadi
+                    val ek = execKey
+                    if (autoPlay && ek != null && ek == lastFen && execTries < 3 && now - execAt > 1500 && userTurn()) {
+                        execTries++; execAt = now
+                        val emv = execMv
+                        if (emv != null) main.post { executeMove(emv) }
+                    }
+                    // ponder jangan menyala selamanya
+                    if (engine?.pondering == true && now - ponderAt > 20000) { engine?.stopPonder(); ponderKey = null }
                     // penjaga: kalau mesin tidak menjawab, minta ulang
                     val fen = lastFen
                     if (!resultShown && fen != null && now - searchAt > speedMs[speedIdx] + 1500) {
@@ -740,11 +772,24 @@ class OverlayService : Service() {
         }
         // posisi tidak sah (lawan sedang skak) membuat Stockfish crash
         if (Vision.inCheck(g, turn != 'w')) turn = if (turn == 'w') 'b' else 'w'
-        lastAnalyzed = key; prevGrid = g
-        engine?.multiPv = if (fastMode) 1 else 3
+        lastAnalyzed = key; prevGrid = g; lastGrid = g
         val fen = "$key $turn ${Vision.castling(g)} - 0 1"
-        lastFen = fen; searchAt = SystemClock.uptimeMillis(); resultShown = false
-        engine?.search(fen, speedMs[speedIdx])
+        val nowT = SystemClock.uptimeMillis()
+        // tebakan ponder benar: mesin sudah berpikir di posisi ini, hasil muncul hampir seketika
+        if (engine?.pondering == true && key == ponderKey && turn == userColor()) {
+            ponderKey = null
+            lastFen = fen; searchAt = nowT; resultShown = false
+            val ls = engine!!.ponderHit()
+            if (ls.isNotEmpty() && !fastMode) main.post { showLines(ls) }
+            return
+        }
+        engine?.multiPv = if (fastMode) 1 else 3
+        lastFen = fen; searchAt = nowT; resultShown = false
+        // "0,3 dtk" dihitung sejak langkah terdeteksi: waktu yang sudah terpakai membaca papan dikurangi
+        val sp = speedMs[speedIdx]
+        val spent = nowT - changeAt
+        val ms = if (spent in 0..1500) maxOf((sp * 0.4).toInt(), (sp - spent).toInt()) else sp
+        engine?.search(fen, ms)
     }
 
     private fun process() {
@@ -802,6 +847,102 @@ class OverlayService : Service() {
         }
     }
 
+    private fun userColor() = if (whiteBottom) 'w' else 'b'
+    private fun userTurn() = turn == userColor()
+
+    private fun openAccessibility() {
+        try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+    }
+
+    /** Titik tengah petak (koordinat layar) dari notasi UCI. */
+    private fun squareCenter(file: Char, rank: Char): PointF? {
+        val c = corners ?: return null
+        val f = file - 'a'; val r = rank - '1'
+        if (f !in 0..7 || r !in 0..7) return null
+        val col = if (whiteBottom) f else 7 - f
+        val row = if (whiteBottom) 7 - r else r
+        val m = Matrix()
+        m.setPolyToPoly(floatArrayOf(0f, 0f, 8f, 0f, 8f, 8f, 0f, 8f), 0, c, 0, 4)
+        val p = floatArrayOf(col + 0.5f, row + 0.5f)
+        m.mapPoints(p)
+        return PointF(p[0], p[1])
+    }
+
+    /** Gerakkan bidak: ketuk petak asal lalu petak tujuan (promosi ke menteri: ketuk tujuan sekali lagi). */
+    private fun executeMove(mv: String): Boolean {
+        if (mv.length < 4) return false
+        val a = squareCenter(mv[0], mv[1]) ?: return false
+        val b = squareCenter(mv[2], mv[3]) ?: return false
+        return if (mv.length >= 5 && mv[4] == 'q') MoveService.taps(listOf(a, b, b), listOf(70L, 280L, 0L))
+        else MoveService.taps(listOf(a, b), listOf(70L, 0L))
+    }
+
+    private fun maybeAuto(mv: String) {
+        if (!autoPlay || !analyzing || !userTurn()) return
+        val fen = lastFen ?: return
+        if (execKey == fen) return
+        if (!MoveService.enabled()) { setStatus("Jalankan otomatis: aktifkan layanan Aksesibilitas \"Catur Float\""); return }
+        execKey = fen; execMv = mv; execAt = SystemClock.uptimeMillis(); execTries = 1
+        removePress()
+        executeMove(mv)
+    }
+
+    private fun removePress() {
+        val v = pressView; pressView = null
+        if (v != null) try { wm.removeViewImmediate(v) } catch (_: Exception) {}
+    }
+
+    /** Area bidak yang direkomendasikan bisa dipencet: langsung menjalankan langkahnya. */
+    private fun updatePress(mv: String) {
+        removePress()
+        if (!analyzing || !userTurn() || mv.length < 4) return
+        val c = corners ?: return
+        val a = squareCenter(mv[0], mv[1]) ?: return
+        val sq = Math.hypot((c[2] - c[0]).toDouble(), (c[3] - c[1]).toDouble()).toFloat() / 8f
+        if (sq < 8f) return
+        val v = View(this)
+        v.setOnClickListener { pressPlay(mv) }
+        val lp = WindowManager.LayoutParams(sq.toInt(), sq.toInt(), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (a.x - sq / 2).toInt(); y = (a.y - sq / 2).toInt()
+            if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+        try { wm.addView(v, lp); pressView = v } catch (_: Exception) {}
+    }
+
+    private fun pressPlay(mv: String) {
+        removePress() // jendela harus hilang dulu supaya ketukan tembus ke aplikasi catur
+        if (!MoveService.enabled()) {
+            setStatus("Aktifkan layanan Aksesibilitas \"Catur Float\" dulu untuk menjalankan langkah")
+            openAccessibility()
+            return
+        }
+        main.postDelayed({ executeMove(mv) }, 30)
+    }
+
+    /** Mesin berpikir lebih dulu di posisi setelah langkah kita + balasan lawan yang diprediksi. */
+    private fun maybePonder(mv: String, pm: String?) {
+        if (!analyzing || pm == null || !userTurn()) return
+        val g = lastGrid ?: return
+        val fen = lastFen ?: return
+        val g1 = Rules.applyUci(g, mv) ?: return
+        val g2 = Rules.applyUci(g1, pm) ?: return
+        ponderKey = Vision.fen(g2); ponderAt = SystemClock.uptimeMillis()
+        engine?.multiPv = if (fastMode) 1 else 3
+        engine?.ponder(fen, "$mv $pm", speedMs[speedIdx])
+    }
+
+    private fun onFinalMain(mv: String, pm: String?, cp: Int, depth: Int) {
+        if (!analyzing) return
+        showFast(mv, cp, depth)
+        updatePress(mv)
+        maybeAuto(mv)
+        maybePonder(mv, pm)
+    }
+
     /** Mode fast: tampilkan satu kotak sekali saja saat waktu berpikir habis; tidak berubah lagi. */
     private fun showFast(mv: String, cp: Int, depth: Int) {
         if (!fastMode || (!analyzing && !oneShot)) return
@@ -840,6 +981,7 @@ class OverlayService : Service() {
     override fun onDestroy() {
         analyzing = false
         try { bg.removeCallbacksAndMessages(null); bgThread.quitSafely() } catch (_: Exception) {}
+        removePress()
         try { wm.removeView(root) } catch (_: Exception) {}
         try { wm.removeView(arrows) } catch (_: Exception) {}
         try { tapRoot?.let { wm.removeView(it) } } catch (_: Exception) {}

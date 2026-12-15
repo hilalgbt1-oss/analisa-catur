@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="move_service_desc">Dipakai Catur Float untuk mengetuk petak papan catur (fitur jalankan otomatis dan pencet bidak). Tidak membaca isi layar.</string>
+</resources>

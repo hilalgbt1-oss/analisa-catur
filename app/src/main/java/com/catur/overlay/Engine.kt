@@ -18,7 +18,9 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
     @Volatile var elo = 0 // 0 = kekuatan penuh
     @Volatile var onBest: ((Boolean) -> Unit)? = null
     /** Hasil akhir pencarian (langkah terbaik, skor, kedalaman) — dipanggil sekali saat waktu habis. */
-    @Volatile var onFinal: ((String, Int, Int) -> Unit)? = null
+    @Volatile var onFinal: ((String, String?, Int, Int) -> Unit)? = null
+    /** true selama mesin "ponder" (berpikir di posisi tebakan); hasilnya tidak ditampilkan sampai ponderhit. */
+    @Volatile var pondering = false
     @Volatile var multiPv = 3
 
     fun start(): Boolean = try {
@@ -43,6 +45,7 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
         if (proc?.isAlive != true) start() // nyalakan lagi kalau proses mati
         synchronized(lines) {
             if (outstanding > 0) send("stop")
+            pondering = false
             lines.clear()
             if (elo != sentElo) {
                 if (elo <= 0) send("setoption name UCI_LimitStrength value false")
@@ -56,6 +59,37 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
         }
     }
 
+    /** Berpikir di posisi tebakan (setelah langkah kita + balasan lawan yang diprediksi) selagi lawan berpikir. */
+    fun ponder(fen: String, moves: String, ms: Int) {
+        if (proc?.isAlive != true) return
+        synchronized(lines) {
+            if (outstanding > 0) send("stop")
+            lines.clear()
+            if (multiPv != sentMpv) { send("setoption name MultiPV value $multiPv"); sentMpv = multiPv }
+            send("position fen $fen moves $moves")
+            send("go ponder movetime $ms")
+            outstanding++
+            pondering = true
+        }
+    }
+
+    /** Tebakan benar: lanjutkan pencarian yang sudah berjalan; hasil muncul hampir seketika. Mengembalikan baris yang sudah ada. */
+    fun ponderHit(): List<Line> {
+        synchronized(lines) {
+            if (!pondering) return emptyList()
+            pondering = false
+            send("ponderhit")
+            return lines.values.sortedBy { it.pv }
+        }
+    }
+
+    /** Hentikan ponder tanpa menampilkan apa pun. */
+    fun stopPonder() {
+        synchronized(lines) {
+            if (pondering) { send("stop"); lines.clear() }
+        }
+    }
+
     fun quit() {
         send("quit")
         try { proc?.destroy() } catch (_: Exception) {}
@@ -66,16 +100,20 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
             var current = false
             var ln: Line? = null
             var any = false
+            var discard = false
             synchronized(lines) {
                 if (outstanding > 0) outstanding--
-                current = outstanding == 0
+                if (pondering) { pondering = false; discard = true } // ponder dihentikan: buang hasilnya
+                current = outstanding == 0 && !discard
                 ln = lines[1]
                 any = lines.isNotEmpty()
             }
             if (!current) return // jawaban dari pencarian lama yang sudah dihentikan
-            val mv = l.split(" ").getOrNull(1)
+            val tk = l.split(" ")
+            val mv = tk.getOrNull(1)
+            val pm = tk.indexOf("ponder").let { i -> if (i >= 0) tk.getOrNull(i + 1) else null }
             val best = ln
-            if (best != null && mv != null && mv != "(none)" && mv.length >= 4) onFinal?.invoke(mv, best.cp, best.depth)
+            if (best != null && mv != null && mv != "(none)" && mv.length >= 4) onFinal?.invoke(mv, pm, best.cp, best.depth)
             onBest?.invoke(any)
             return
         }
@@ -91,6 +129,7 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
         val snap = synchronized(lines) {
             if (outstanding != 1) return // sisa pencarian lama
             lines[mpv] = Line(mpv, cp, mv, depth)
+            if (pondering) return // tebakan: simpan saja, jangan tampilkan
             lines.values.sortedBy { it.pv }
         }
         onLines(snap)

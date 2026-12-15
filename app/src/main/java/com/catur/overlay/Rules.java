@@ -133,4 +133,28 @@ public final class Rules {
         }
         return cands == 1 ? best : read;
     }
+
+    /** Terapkan langkah UCI (mis. e2e4, e1g1, e7e8q) pada salinan papan. Mengurus rokade, en passant dan promosi. */
+    public static char[][] applyUci(char[][] g, String uci) {
+        if (uci == null || uci.length() < 4) return null;
+        int f1 = uci.charAt(0) - 'a', r1 = 8 - (uci.charAt(1) - '0');
+        int f2 = uci.charAt(2) - 'a', r2 = 8 - (uci.charAt(3) - '0');
+        if (!in(r1, f1) || !in(r2, f2)) return null;
+        char[][] n = copy(g);
+        char p = n[r1][f1];
+        if (p == '.') return null;
+        char up = Character.toUpperCase(p);
+        if (up == 'P' && f1 != f2 && n[r2][f2] == '.') n[r1][f2] = '.'; // en passant
+        if (up == 'K' && Math.abs(f2 - f1) == 2) { // rokade
+            int rf = f2 > f1 ? 7 : 0, rt = f2 > f1 ? 5 : 3;
+            n[r1][rt] = n[r1][rf]; n[r1][rf] = '.';
+        }
+        n[r1][f1] = '.';
+        if (uci.length() >= 5 && up == 'P') {
+            char q = uci.charAt(4);
+            p = Character.isUpperCase(p) ? Character.toUpperCase(q) : Character.toLowerCase(q);
+        }
+        n[r2][f2] = p;
+        return n;
+    }
 }
