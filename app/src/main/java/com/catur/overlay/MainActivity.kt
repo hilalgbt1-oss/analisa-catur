@@ -20,7 +20,7 @@ class MainActivity : Activity() {
         l.addView(TextView(this).apply {
             textSize = 16f
             text = "Catur Float\n\n1. Izinkan 'tampil di atas aplikasi lain'.\n2. Izinkan rekam layar.\n" +
-                "3. Buka papan catur, tekan bubble ♞.\n4. Pilih Mulai analisa (otomatis) atau Analisa tap.\nPapan dan bidak dideteksi otomatis."
+                "3. Buka papan catur, tekan bubble kuda.\n4. Pilih Mulai analisa (otomatis) atau Analisa tap.\nPapan dan bidak dideteksi otomatis.\nDi menu > Tampilan float kamu bisa memilih warna hint (hijau, kuning, rainbow, dll)."
         })
         l.addView(Button(this).apply { text = "Mulai"; setOnClickListener { start() } })
         setContentView(l)

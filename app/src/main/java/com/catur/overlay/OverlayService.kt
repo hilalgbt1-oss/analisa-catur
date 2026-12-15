@@ -46,7 +46,15 @@ class OverlayService : Service() {
     private val speedMs = listOf(300, 1000, 3000, 8000)
     private val eloNames = listOf("Maks", "2800", "2200", "1700", "1320")
     private val eloVals = listOf(0, 2800, 2200, 1700, 1320)
-    private val speedBtns = ArrayList<Button>()
+    private val speedBtns = ArrayList<MenuButton>()
+    private val speedLabels = listOf("0.3 dtk", "1 dtk", "3 dtk", "Deep 8s")
+    private lateinit var pageMain: LinearLayout
+    private lateinit var pageTheme: LinearLayout
+    private lateinit var panelScroll: MaxHeightScroll
+    private val swatches = ArrayList<Swatch>()
+    private var preview: HintPreview? = null
+    private var hintNameTv: TextView? = null
+    @Volatile private var hintMode = 0
 
     @Volatile private var analyzing = true
     @Volatile private var oneShot = false
@@ -157,6 +165,7 @@ class OverlayService : Service() {
         orientMode = Prefs.getInt(this, "orient", 0).coerceIn(0, 2)
         speedIdx = Prefs.getInt(this, "speed", 0).coerceIn(0, 3)
         fastMode = Prefs.getInt(this, "fast", 1) == 1
+        hintMode = Prefs.getInt(this, "hint", 0).coerceIn(0, Hint.names.size - 1)
         autoPlay = Prefs.getInt(this, "auto", 0) == 1
         eloIdx = Prefs.getInt(this, "elo", 0).coerceIn(0, eloVals.size - 1)
         vision = assets.open("model.bin").use { Vision(it) }
@@ -236,96 +245,218 @@ class OverlayService : Service() {
     }
 
     private fun refreshSpeed() {
-        speedBtns.forEachIndexed { i, b -> b.text = (if (i == speedIdx) "● " else "") + speedNames[i]; b.alpha = if (i == speedIdx) 1f else 0.6f }
+        speedBtns.forEachIndexed { i, b -> b.setActive(i == speedIdx, Color.rgb(255, 196, 60)) }
+    }
+
+    private fun mb(icon: Int, label: String, compact: Boolean = false, onClick: (MenuButton) -> Unit) =
+        MenuButton(this, icon, label, compact).apply { setOnClickListener { onClick(this) } }
+
+    private fun sectionLabel(t: String) = TextView(this).apply {
+        text = t.uppercase(); setTextColor(Color.rgb(112, 134, 162)); textSize = 10.5f; letterSpacing = 0.12f
+        setPadding(dp(2), dp(12), 0, dp(5))
+    }
+
+    private fun rowOf(vararg v: View): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        v.forEachIndexed { i, c ->
+            addView(c, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(6) })
+        }
+    }
+
+    private fun full(v: View, top: Int = 6) = v.also {
+        it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) }
+    }
+
+    private fun gap(v: View, top: Int = 6): View = v.also {
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = dp(top); it.layoutParams = lp
+    }
+
+    private fun iconBtn(kind: Int, onClick: () -> Unit): LinearLayout = LinearLayout(this).apply {
+        gravity = Gravity.CENTER; isClickable = true
+        background = GradientDrawable().apply { setColor(Color.rgb(40, 52, 68)); cornerRadius = dp(18).toFloat(); setStroke(dp(1), Color.rgb(62, 78, 98)) }
+        addView(IconView(context, kind, Color.rgb(200, 214, 232)), LinearLayout.LayoutParams(dp(18), dp(18)))
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(6) }
+    }
+
+    private fun showPage(i: Int) {
+        pageMain.visibility = if (i == 0) View.VISIBLE else View.GONE
+        pageTheme.visibility = if (i == 1) View.VISIBLE else View.GONE
+        panelScroll.scrollTo(0, 0)
+    }
+
+    private fun setHint(i: Int) {
+        hintMode = i
+        Prefs.putInt(this, "hint", i)
+        arrows.hintMode = i
+        arrows.invalidate()
+        // warna berubah di bawah hint: jangan dianggap bidak bergerak
+        ovRef = null; refDue = SystemClock.uptimeMillis() + 90
+        swatches.forEachIndexed { k, s -> s.selectedMode = (k == i) }
+        preview?.mode = i
+        hintNameTv?.text = "Warna hint: ${Hint.names[i]}"
     }
 
     private fun buildUi() {
         arrows = ArrowView(this)
+        arrows.hintMode = hintMode
         wm.addView(arrows, overlayParams(false))
 
-        val bubble = TextView(this).apply {
-            text = "♞"; textSize = 24f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
-            background = round("#E6263238", 12)
-            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-        }
+        val bubble = KnightView(this).apply { layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)) }
         mini = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 12f; visibility = View.GONE
-            setPadding(dp(8), dp(4), dp(8), dp(4)); background = round("#CC000000", 8)
+            setPadding(dp(10), dp(5), dp(10), dp(5)); background = round("#D9141C26", 10)
         }
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; visibility = View.GONE
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = round("#F2263238", 10)
-        }
-        status = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; text = "Siap" }
-
-        fun label(t: String) = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; text = t }
-        panel.addView(label("Mesin: Stockfish 17"))
-        panel.addView(btn("Kekuatan: ${eloNames[eloIdx]}") { b ->
-            eloIdx = (eloIdx + 1) % eloVals.size
-            Prefs.putInt(this, "elo", eloIdx)
-            engine?.elo = eloVals[eloIdx]
-            b.text = "Kekuatan: ${eloNames[eloIdx]}"
-            rescan()
-        })
-        panel.addView(label("Kecepatan berpikir"))
-        for (rowStart in intArrayOf(0, 2)) {
-            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (i in rowStart until rowStart + 2) {
-                val b = btn(speedNames[i]) {
-                    speedIdx = i; Prefs.putInt(this, "speed", i); refreshSpeed(); rescan()
-                }
-                speedBtns.add(b)
-                r.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.parseColor("#F5182130"), Color.parseColor("#F50F151E"))).apply {
+                cornerRadius = dp(20).toFloat(); setStroke(dp(1), Color.parseColor("#4DFFD666"))
             }
-            panel.addView(r)
         }
-        refreshSpeed()
-        fun fastText() = if (fastMode) "⚡ Mode: FAST kotak (1 langkah, terkunci)" else "🏹 Mode: Panah (3 langkah)"
-        panel.addView(btn(fastText()) { b ->
-            fastMode = !fastMode; Prefs.putInt(this, "fast", if (fastMode) 1 else 0)
-            b.text = fastText(); clearArrows(); rescan()
-        })
-        fun autoText() = if (autoPlay) "🤖 Jalankan otomatis: HIDUP" else "🤖 Jalankan otomatis: MATI"
-        panel.addView(btn(autoText()) { b ->
+        status = TextView(this).apply { setTextColor(Color.rgb(150, 170, 195)); textSize = 11f; text = "Siap"; setPadding(dp(2), dp(10), dp(2), dp(2)) }
+
+        fun titleBlock(title: String, sub: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(context).apply { text = title; setTextColor(Color.WHITE); textSize = 16f; typeface = Typeface.DEFAULT_BOLD })
+            addView(TextView(context).apply { text = sub; setTextColor(Color.rgb(130, 150, 176)); textSize = 11f })
+        }
+
+        // ===== Halaman utama =====
+        pageMain = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(KnightView(this), LinearLayout.LayoutParams(dp(42), dp(42)))
+        head.addView(titleBlock("Catur Float", "Stockfish 17 · analisa langsung"),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
+        head.addView(iconBtn(IconView.PALETTE) { showPage(1) })
+        head.addView(iconBtn(IconView.CLOSE) { panel.visibility = View.GONE; panelOpen = false; dirty = true; updateMini() })
+        pageMain.addView(head)
+
+        pageMain.addView(sectionLabel("Analisa"))
+        val startB = mb(if (analyzing) IconView.STOP else IconView.PLAY, if (analyzing) "Hentikan analisa" else "Mulai analisa (otomatis)") { b ->
+            analyzing = !analyzing
+            if (analyzing) { oneShot = false; panel.visibility = View.GONE; panelOpen = false; updateMini() }
+            b.text = if (analyzing) "Hentikan analisa" else "Mulai analisa (otomatis)"
+            b.setKind(if (analyzing) IconView.STOP else IconView.PLAY)
+            b.setActive(analyzing, Color.rgb(0, 214, 120))
+            if (!analyzing) { clearArrows(); engine?.stopPonder(); ponderKey = null; setStatus("Berhenti") }
+            rescan()
+        }
+        startB.setActive(analyzing, Color.rgb(0, 214, 120))
+        pageMain.addView(full(startB))
+        val tapB = mb(IconView.TAP, "Analisa tap", true) { b -> setTap(tapRoot == null, b) }
+        val autoB = mb(IconView.ROBOT, "Jalan otomatis", true) { b ->
             autoPlay = !autoPlay; Prefs.putInt(this, "auto", if (autoPlay) 1 else 0)
-            b.text = autoText(); execKey = null
+            b.setActive(autoPlay, Color.rgb(255, 120, 90)); execKey = null
             if (autoPlay && !MoveService.enabled()) {
                 setStatus("Aktifkan layanan Aksesibilitas \"Catur Float\" agar bisa jalan sendiri")
                 openAccessibility()
             }
             if (autoPlay) rescan()
-        })
-        panel.addView(btn("♿ Buka pengaturan Aksesibilitas") { openAccessibility() })
+        }
+        autoB.setActive(autoPlay, Color.rgb(255, 120, 90))
+        pageMain.addView(full(rowOf(tapB, autoB)))
 
-        panel.addView(btn("👆 Analisa tap: MATI") { b -> setTap(tapRoot == null, b) })
-        panel.addView(btn(if (analyzing) "⏹ Hentikan analisa" else "▶ Mulai analisa (otomatis)") { b ->
-            analyzing = !analyzing
-            if (analyzing) { oneShot = false; panel.visibility = View.GONE; updateMini() }
-            b.text = if (analyzing) "⏹ Hentikan analisa" else "▶ Mulai analisa (otomatis)"
-            if (!analyzing) { clearArrows(); engine?.stopPonder(); ponderKey = null; setStatus("Berhenti") }
+        pageMain.addView(sectionLabel("Mesin"))
+        val eloB = mb(IconView.CHIP, "Kekuatan: ${eloNames[eloIdx]}", true) { b ->
+            eloIdx = (eloIdx + 1) % eloVals.size
+            Prefs.putInt(this, "elo", eloIdx)
+            engine?.elo = eloVals[eloIdx]
+            b.text = "Kekuatan: ${eloNames[eloIdx]}"
             rescan()
-        })
+        }
+        fun fastText() = if (fastMode) "Mode FAST (kotak)" else "Mode Panah (3)"
+        val modeB = mb(IconView.ARROWS, fastText(), true) { b ->
+            fastMode = !fastMode; Prefs.putInt(this, "fast", if (fastMode) 1 else 0)
+            b.text = fastText(); b.setActive(fastMode, Color.rgb(255, 196, 60)); clearArrows(); rescan()
+        }
+        modeB.setActive(fastMode, Color.rgb(255, 196, 60))
+        pageMain.addView(full(rowOf(eloB, modeB)))
+        pageMain.addView(TextView(this).apply { text = "Kecepatan berpikir"; setTextColor(Color.rgb(150, 170, 195)); textSize = 11f; setPadding(dp(2), dp(8), 0, dp(4)) })
+        val sp = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (i in 0 until 4) {
+            val b = mb(IconView.SPEED, speedLabels[i], true) { speedIdx = i; Prefs.putInt(this, "speed", i); refreshSpeed(); rescan() }
+            speedBtns.add(b)
+            sp.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(5) })
+        }
+        pageMain.addView(sp)
+        refreshSpeed()
+
+        pageMain.addView(sectionLabel("Papan"))
         val orientNames = listOf("Bawah: Auto", "Putih di bawah", "Hitam di bawah")
-        panel.addView(btn(orientNames[orientMode]) { b ->
+        val orientB = mb(IconView.FLIP, orientNames[orientMode], true) { b ->
             orientMode = (orientMode + 1) % 3
             Prefs.putInt(this, "orient", orientMode)
             b.text = orientNames[orientMode]
             rescan()
-        })
-        panel.addView(btn("Giliran: Auto") { b ->
+        }
+        val turnB = mb(IconView.TURN, "Giliran: Auto", true) { b ->
             turnMode = (turnMode + 1) % 3
             b.text = "Giliran: " + listOf("Auto", "Putih", "Hitam")[turnMode]
             rescan()
-        })
-        panel.addView(btn("🔄 Deteksi ulang papan (otomatis)") {
+        }
+        pageMain.addView(full(rowOf(orientB, turnB)))
+        val redetB = mb(IconView.REFRESH, "Deteksi ulang", true) {
             manual = null; Prefs.putInt(this, "manual", 0)
             bg.post { board = null; autoWhite = null; prevGrid = null; resetBase() }
             clearArrows(); rescan(); setStatus("Deteksi papan otomatis")
+        }
+        val manB = mb(IconView.TARGET, "Atur manual", true) { showCalibration() }
+        pageMain.addView(full(rowOf(redetB, manB)))
+
+        pageMain.addView(sectionLabel("Lainnya"))
+        pageMain.addView(full(rowOf(
+            mb(IconView.PALETTE, "Tampilan float", true) { showPage(1) },
+            mb(IconView.ACCESS, "Aksesibilitas", true) { openAccessibility() }
+        ), 0))
+        pageMain.addView(status)
+        val quitB = mb(IconView.CLOSE, "Tutup & hapus bubble") { stopSelf() }
+        quitB.setActive(true, Color.rgb(255, 82, 92))
+        pageMain.addView(full(quitB, 4))
+
+        // ===== Halaman tampilan =====
+        pageTheme = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val th = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        th.addView(iconBtn(IconView.BACK) { showPage(0) }.also { (it.layoutParams as LinearLayout.LayoutParams).leftMargin = 0 })
+        th.addView(titleBlock("Tampilan float", "Atur warna hint langkah"),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
+        pageTheme.addView(th)
+        pageTheme.addView(sectionLabel("Warna hint"))
+        swatches.clear()
+        for (rowStart in intArrayOf(0, 4)) {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (i in rowStart until rowStart + 4) {
+                val sw = Swatch(this, i).apply { selectedMode = (i == hintMode) }
+                sw.setOnClickListener { setHint(i) }
+                swatches.add(sw)
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+                    addView(sw, LinearLayout.LayoutParams(dp(46), dp(46)))
+                    addView(TextView(context).apply { text = Hint.names[i]; setTextColor(Color.rgb(170, 188, 210)); textSize = 10.5f; gravity = Gravity.CENTER })
+                }
+                r.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            pageTheme.addView(r, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+        }
+        pageTheme.addView(sectionLabel("Pratinjau"))
+        preview = HintPreview(this).apply { mode = hintMode }
+        pageTheme.addView(preview, LinearLayout.LayoutParams(dp(264), dp(66)))
+        hintNameTv = TextView(this).apply {
+            text = "Warna hint: ${Hint.names[hintMode]}"; setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(2), dp(10), 0, dp(2))
+        }
+        pageTheme.addView(hintNameTv)
+        pageTheme.addView(TextView(this).apply {
+            text = "Auto: hijau / kuning / merah menurut kualitas langkah (mode panah). Rainbow: gradasi pelangi pada kotak dan panah."
+            setTextColor(Color.rgb(120, 140, 166)); textSize = 10.5f; setPadding(dp(2), dp(2), dp(2), dp(6))
         })
-        panel.addView(btn("📐 Atur manual (kalau auto meleset)") { showCalibration() })
-        panel.addView(status)
-        panel.addView(btn("✖ Tutup & hapus bubble") { stopSelf() })
+        pageTheme.addView(full(mb(IconView.BACK, "Kembali ke menu") { showPage(0) }, 4))
+
+        val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(pageMain); addView(pageTheme) }
+        panelScroll = MaxHeightScroll(this, minOf(dp(560), (sh * 0.72f).toInt())).apply {
+            isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(holder)
+        }
+        panel.addView(panelScroll)
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -333,12 +464,14 @@ class OverlayService : Service() {
         }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(row); addView(panel, LinearLayout.LayoutParams(dp(260), ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(row)
+            addView(panel, LinearLayout.LayoutParams(dp(288), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
         }
         bubbleParams = floatParams(20, 300)
         makeDraggable(bubble, root, bubbleParams, {
             panel.visibility = if (panel.visibility == View.GONE) View.VISIBLE else View.GONE
             panelOpen = panel.visibility == View.VISIBLE
+            if (panelOpen) showPage(0)
             dirty = true
             updateMini()
         }, { stopSelf() })
@@ -346,7 +479,7 @@ class OverlayService : Service() {
     }
 
     /** Float kecil "analisa tap": sekali tap = satu kali analisa. */
-    private fun setTap(on: Boolean, b: Button?) {
+    private fun setTap(on: Boolean, b: MenuButton?) {
         if (on && tapRoot == null) {
             val icon = TextView(this).apply {
                 text = "⚡"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
@@ -371,7 +504,7 @@ class OverlayService : Service() {
             if (!analyzing) clearArrows()
             oneShot = false
         }
-        b?.text = "👆 Analisa tap: ${if (on) "NYALA" else "MATI"}"
+        b?.setActive(on, Color.rgb(255, 120, 60))
         panel.visibility = View.GONE
         panelOpen = false
         updateMini()

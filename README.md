@@ -11,7 +11,7 @@ Hanya HP arm64 (hampir semua HP Android modern).
 
 ## Cara pakai
 1. Buka app, beri izin overlay + rekam layar (pilih seluruh layar).
-2. Buka papan catur, tekan bubble ♞.
+2. Buka papan catur, tekan bubble kuda.
 3. Pilih **▶ Mulai analisa** (otomatis, scan tiap ada perubahan) atau **👆 Analisa tap**.
 
 Panah: 1 hijau (terbaik), 2 kuning, 3 merah.
@@ -20,3 +20,6 @@ Kalau deteksi meleset: **📐 Atur manual**. Kalau warna/giliran salah: tombol *
 ## Batasan
 - Pengenalan bidak memakai model kecil yang dilatih dari bidak 2D gaya umum; bidak 3D atau tema sangat unik bisa salah baca.
 - Mode portrait. En passant tidak dideteksi.
+
+## Tampilan float
+Menu float punya halaman **Tampilan float** (ikon palet): pilih warna hint — Auto (hijau/kuning/merah menurut kualitas), Hijau, Kuning, Biru, Pink, Ungu, Oranye, atau Rainbow. Pilihan tersimpan.
