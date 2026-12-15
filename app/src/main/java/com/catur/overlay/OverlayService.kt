@@ -53,6 +53,7 @@ class OverlayService : Service() {
     @Volatile private var orientMode = 0 // 0 auto, 1 putih di bawah, 2 hitam di bawah
     @Volatile private var turnMode = 0 // 0 auto, 1 putih, 2 hitam
     @Volatile private var speedIdx = 0
+    @Volatile private var fastMode = true
     @Volatile private var eloIdx = 0
     @Volatile private var dirty = true
     @Volatile private var lastAnalyzed: String? = null
@@ -135,6 +136,7 @@ class OverlayService : Service() {
         manual = if (Prefs.getInt(this, "manual", 0) == 1) Prefs.corners(this) else null
         orientMode = Prefs.getInt(this, "orient", 0).coerceIn(0, 2)
         speedIdx = Prefs.getInt(this, "speed", 0).coerceIn(0, 3)
+        fastMode = Prefs.getInt(this, "fast", 1) == 1
         eloIdx = Prefs.getInt(this, "elo", 0).coerceIn(0, eloVals.size - 1)
         vision = assets.open("model.bin").use { Vision(it) }
 
@@ -142,6 +144,7 @@ class OverlayService : Service() {
         bg = Handler(bgThread.looper)
         engine = Engine(this) { lines -> main.post { showLines(lines) } }
         engine!!.elo = eloVals[eloIdx]
+        engine!!.onFinal = { mv, cp, depth -> main.post { showFast(mv, cp, depth) } }
         engine!!.onBest = { hasLine -> main.post {
             tapIcon?.text = "⚡"
             if (!hasLine) { tapLabel?.text = " Skakmat / pat "; setStatus("Tidak ada langkah (skakmat/pat)") }
@@ -257,6 +260,11 @@ class OverlayService : Service() {
             panel.addView(r)
         }
         refreshSpeed()
+        fun fastText() = if (fastMode) "⚡ Mode: FAST kotak (1 langkah, terkunci)" else "🏹 Mode: Panah (3 langkah)"
+        panel.addView(btn(fastText()) { b ->
+            fastMode = !fastMode; Prefs.putInt(this, "fast", if (fastMode) 1 else 0)
+            b.text = fastText(); clearArrows(); rescan()
+        })
 
         panel.addView(btn("👆 Analisa tap: MATI") { b -> setTap(tapRoot == null, b) })
         panel.addView(btn(if (analyzing) "⏹ Hentikan analisa" else "▶ Mulai analisa (otomatis)") { b ->
@@ -651,6 +659,7 @@ class OverlayService : Service() {
         // posisi tidak sah (lawan sedang skak) membuat Stockfish crash
         if (Vision.inCheck(g, turn != 'w')) turn = if (turn == 'w') 'b' else 'w'
         lastAnalyzed = key; prevGrid = g
+        engine?.multiPv = if (fastMode) 1 else 3
         engine?.search("$key $turn ${Vision.castling(g)} - 0 1", speedMs[speedIdx])
     }
 
@@ -703,7 +712,21 @@ class OverlayService : Service() {
         }
     }
 
+    /** Mode fast: tampilkan satu kotak sekali saja saat waktu berpikir habis; tidak berubah lagi. */
+    private fun showFast(mv: String, cp: Int, depth: Int) {
+        if (!fastMode || (!analyzing && !oneShot)) return
+        hasArrows = true
+        lastShow = SystemClock.uptimeMillis(); sigRef = null; refDue = lastShow + 90
+        settleSoon()
+        arrows.setBox(mv)
+        val ev = cp * (if (turn == 'w') 1 else -1)
+        val evs = if (abs(cp) >= 9000) "Mat" else String.format("%+.2f", ev / 100.0)
+        setStatus("FAST ${speedNames[speedIdx]} · Eval $evs (d$depth)\ngiliran ${if (turn == 'w') "Putih" else "Hitam"}: $mv")
+        tapLabel?.let { it.text = " ★ $mv  $evs "; it.visibility = View.VISIBLE }
+    }
+
     private fun showLines(lines: List<Line>) {
+        if (fastMode) return
         val best = lines.firstOrNull() ?: return
         if (!analyzing && !oneShot) return
         hasArrows = true

@@ -13,7 +13,13 @@ class ArrowView(ctx: Context) : View(ctx) {
     private val shaft = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val head = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    fun setArrows(a: List<Pair<String, Int>>) { arrows = a; invalidate() }
+    private var boxMove: String? = null
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    fun setArrows(a: List<Pair<String, Int>>) { arrows = a; boxMove = null; invalidate() }
+
+    /** Mode fast: satu langkah terbaik ditandai kotak (asal = garis, tujuan = kotak berisi). */
+    fun setBox(mv: String?) { boxMove = mv; arrows = emptyList(); invalidate() }
 
     override fun onDraw(canvas: Canvas) {
         val c = corners ?: return
@@ -29,6 +35,33 @@ class ArrowView(ctx: Context) : View(ctx) {
             return p
         }
         val sq = hypot(c[2] - c[0], c[3] - c[1]) / 8f
+        val bm = boxMove
+        if (bm != null && bm.length >= 4) {
+            fun quad(off: Int, inset: Float): Path {
+                val f = bm[off] - 'a'; val r = bm[off + 1] - '1'
+                val col = if (whiteBottom) f else 7 - f
+                val row = if (whiteBottom) 7 - r else r
+                val q = floatArrayOf(col + inset, row + inset, col + 1 - inset, row + inset,
+                    col + 1 - inset, row + 1 - inset, col + inset, row + 1 - inset)
+                m.mapPoints(q)
+                return Path().apply { moveTo(q[0], q[1]); lineTo(q[2], q[3]); lineTo(q[4], q[5]); lineTo(q[6], q[7]); close() }
+            }
+            val green = Color.rgb(0, 230, 100)
+            val from = quad(0, 0.07f); val to = quad(2, 0.05f)
+            boxPaint.style = Paint.Style.STROKE; boxPaint.strokeJoin = Paint.Join.ROUND
+            boxPaint.color = Color.argb(170, 0, 0, 0); boxPaint.strokeWidth = sq * 0.12f
+            canvas.drawPath(from, boxPaint)
+            boxPaint.color = green; boxPaint.strokeWidth = sq * 0.07f
+            canvas.drawPath(from, boxPaint)
+            boxPaint.style = Paint.Style.FILL; boxPaint.color = Color.argb(130, 0, 230, 100)
+            canvas.drawPath(to, boxPaint)
+            boxPaint.style = Paint.Style.STROKE
+            boxPaint.color = Color.argb(170, 0, 0, 0); boxPaint.strokeWidth = sq * 0.14f
+            canvas.drawPath(to, boxPaint)
+            boxPaint.color = green; boxPaint.strokeWidth = sq * 0.09f
+            canvas.drawPath(to, boxPaint)
+            return
+        }
         for (idx in arrows.indices.reversed()) {
             val (mv, q) = arrows[idx]
             if (mv.length < 4) continue

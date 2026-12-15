@@ -14,6 +14,9 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
     private var pending: Pair<String, Int>? = null
     @Volatile var elo = 0 // 0 = kekuatan penuh
     @Volatile var onBest: ((Boolean) -> Unit)? = null
+    /** Hasil akhir pencarian (langkah terbaik, skor, kedalaman) — dipanggil sekali saat waktu habis. */
+    @Volatile var onFinal: ((String, Int, Int) -> Unit)? = null
+    @Volatile var multiPv = 3
 
     fun start(): Boolean = try {
         val path = ctx.applicationInfo.nativeLibraryDir + "/libstockfish.so"
@@ -49,7 +52,12 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
     private fun handle(l: String) {
         if (l.startsWith("bestmove")) {
             val stale = synchronized(lines) { pending != null }
-            if (!stale) onBest?.invoke(synchronized(lines) { lines.isNotEmpty() })
+            if (!stale) {
+                val ln = synchronized(lines) { lines[1] }
+                val mv = l.split(" ").getOrNull(1)
+                if (ln != null && mv != null && mv != "(none)" && mv.length >= 4) onFinal?.invoke(mv, ln.cp, ln.depth)
+                onBest?.invoke(synchronized(lines) { lines.isNotEmpty() })
+            }
             return
         }
         if (l == "readyok") {
@@ -61,6 +69,7 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
             if (pd != null) {
                 if (elo <= 0) send("setoption name UCI_LimitStrength value false")
                 else { send("setoption name UCI_LimitStrength value true"); send("setoption name UCI_Elo value $elo") }
+                send("setoption name MultiPV value $multiPv")
                 send("position fen ${pd.first}")
                 send("go movetime ${pd.second}")
             }
