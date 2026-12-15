@@ -11,7 +11,10 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
     private var proc: Process? = null
     private var w: BufferedWriter? = null
     private val lines = HashMap<Int, Line>()
-    private var pending: Pair<String, Int>? = null
+    /** Jumlah perintah "go" yang belum dijawab "bestmove". Hanya jawaban terakhir yang berlaku. */
+    private var outstanding = 0
+    private var sentElo = -1
+    private var sentMpv = -1
     @Volatile var elo = 0 // 0 = kekuatan penuh
     @Volatile var onBest: ((Boolean) -> Unit)? = null
     /** Hasil akhir pencarian (langkah terbaik, skor, kedalaman) — dipanggil sekali saat waktu habis. */
@@ -21,14 +24,13 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
     fun start(): Boolean = try {
         val path = ctx.applicationInfo.nativeLibraryDir + "/libstockfish.so"
         val p = ProcessBuilder(path).redirectErrorStream(true).start()
+        synchronized(lines) { outstanding = 0; lines.clear(); sentElo = -1; sentMpv = -1 }
         proc = p
         w = BufferedWriter(OutputStreamWriter(p.outputStream))
         Thread { try { p.inputStream.bufferedReader().forEachLine { handle(it) } } catch (_: Exception) {} }.start()
         send("uci")
         send("setoption name Threads value ${Runtime.getRuntime().availableProcessors().coerceIn(2, 4)}")
         send("setoption name Hash value 64")
-        send("setoption name MultiPV value 3")
-        send("isready")
         true
     } catch (e: Exception) { false }
 
@@ -36,12 +38,22 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
         try { w?.write(s + "\n"); w?.flush() } catch (_: Exception) {}
     }
 
+    /** Mulai pencarian baru TANPA menunggu: stop → posisi → go dikirim berurutan. */
     fun search(fen: String, ms: Int) {
-        // nyalakan lagi kalau proses mati
-        if (proc?.isAlive != true) start()
-        synchronized(lines) { pending = Pair(fen, ms) }
-        send("stop")
-        send("isready")
+        if (proc?.isAlive != true) start() // nyalakan lagi kalau proses mati
+        synchronized(lines) {
+            if (outstanding > 0) send("stop")
+            lines.clear()
+            if (elo != sentElo) {
+                if (elo <= 0) send("setoption name UCI_LimitStrength value false")
+                else { send("setoption name UCI_LimitStrength value true"); send("setoption name UCI_Elo value $elo") }
+                sentElo = elo
+            }
+            if (multiPv != sentMpv) { send("setoption name MultiPV value $multiPv"); sentMpv = multiPv }
+            send("position fen $fen")
+            send("go movetime $ms")
+            outstanding++
+        }
     }
 
     fun quit() {
@@ -51,32 +63,23 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
 
     private fun handle(l: String) {
         if (l.startsWith("bestmove")) {
-            val stale = synchronized(lines) { pending != null }
-            if (!stale) {
-                val ln = synchronized(lines) { lines[1] }
-                val mv = l.split(" ").getOrNull(1)
-                if (ln != null && mv != null && mv != "(none)" && mv.length >= 4) onFinal?.invoke(mv, ln.cp, ln.depth)
-                onBest?.invoke(synchronized(lines) { lines.isNotEmpty() })
+            var current = false
+            var ln: Line? = null
+            var any = false
+            synchronized(lines) {
+                if (outstanding > 0) outstanding--
+                current = outstanding == 0
+                ln = lines[1]
+                any = lines.isNotEmpty()
             }
-            return
-        }
-        if (l == "readyok") {
-            val pd = synchronized(lines) {
-                val x = pending; pending = null
-                if (x != null) lines.clear()
-                x
-            }
-            if (pd != null) {
-                if (elo <= 0) send("setoption name UCI_LimitStrength value false")
-                else { send("setoption name UCI_LimitStrength value true"); send("setoption name UCI_Elo value $elo") }
-                send("setoption name MultiPV value $multiPv")
-                send("position fen ${pd.first}")
-                send("go movetime ${pd.second}")
-            }
+            if (!current) return // jawaban dari pencarian lama yang sudah dihentikan
+            val mv = l.split(" ").getOrNull(1)
+            val best = ln
+            if (best != null && mv != null && mv != "(none)" && mv.length >= 4) onFinal?.invoke(mv, best.cp, best.depth)
+            onBest?.invoke(any)
             return
         }
         if (!l.startsWith("info") || !l.contains(" pv ") || !l.contains(" score ") || l.contains("bound")) return
-        if (synchronized(lines) { pending != null }) return // sisa pencarian lama
         val t = l.split(" ")
         fun after(k: String): String? { val i = t.indexOf(k); return if (i < 0) null else t.getOrNull(i + 1) }
         val depth = after("depth")?.toIntOrNull() ?: return
@@ -86,6 +89,7 @@ class Engine(private val ctx: Context, private val onLines: (List<Line>) -> Unit
         val cp = if (kind == "mate") (if (v > 0) 10000 - v else -10000 - v) else v
         val mv = after("pv") ?: return
         val snap = synchronized(lines) {
+            if (outstanding != 1) return // sisa pencarian lama
             lines[mpv] = Line(mpv, cp, mv, depth)
             lines.values.sortedBy { it.pv }
         }

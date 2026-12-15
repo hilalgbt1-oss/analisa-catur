@@ -74,7 +74,15 @@ class OverlayService : Service() {
     @Volatile private var boardOk = false
     @Volatile private var panelOpen = false
     private val settle = Runnable { seenSeq = seq }
-    @Volatile private var sigRef: IntArray? = null
+    /** Petak yang tertutup panah/kotak; dibandingkan terhadap ovRef (frame saat hint tampil), sisanya terhadap baseSig. */
+    @Volatile private var ovMask = BooleanArray(64)
+    @Volatile private var ovRef: IntArray? = null
+    @Volatile private var ovAny = false
+    @Volatile private var trig = BooleanArray(64)
+    @Volatile private var searchAt = 0L
+    @Volatile private var resultShown = true
+    @Volatile private var lastFen: String? = null
+    private val POISON = -100000
     @Volatile private var refDue = 0L
     @Volatile private var readSig: IntArray? = null
     @Volatile private var corners: FloatArray? = null
@@ -127,6 +135,7 @@ class OverlayService : Service() {
                     held?.close(); held = null
                     held = r.acquireLatestImage()
                     seq++
+                    if (::bg.isInitialized) { bg.removeCallbacks(tick); bg.post(tick) }
                 } catch (_: Exception) {}
             }
         }, Handler(capThread.looper))
@@ -145,7 +154,7 @@ class OverlayService : Service() {
         engine = Engine(this) { lines -> main.post { showLines(lines) } }
         engine!!.elo = eloVals[eloIdx]
         engine!!.onFinal = { mv, cp, depth -> main.post { showFast(mv, cp, depth) } }
-        engine!!.onBest = { hasLine -> main.post {
+        engine!!.onBest = { hasLine -> resultShown = true; main.post {
             tapIcon?.text = "⚡"
             if (!hasLine) { tapLabel?.text = " Skakmat / pat "; setStatus("Tidak ada langkah (skakmat/pat)") }
         } }
@@ -351,7 +360,7 @@ class OverlayService : Service() {
     private fun rescan() { lastAnalyzed = null; forceFull = true; dirty = true }
     private fun clearArrows() {
         if (hasArrows) {
-            hasArrows = false; sigRef = null; refDue = SystemClock.uptimeMillis() + 90
+            hasArrows = false; ovMask = BooleanArray(64); ovAny = false; ovRef = null; refDue = SystemClock.uptimeMillis() + 90
             main.post { arrows.setArrows(emptyList()); settleSoon() }
         }
     }
@@ -394,13 +403,75 @@ class OverlayService : Service() {
         return n
     }
 
-    /** Cek murah apakah ada bidak yang bergerak (panah boleh tetap tampil). */
+    /** Tanda tangan 9 titik x 64 petak dari gambar abu-abu hasil capture (rumus sama dengan sigOf). */
+    private fun sigFromGray(g: IntArray, w: Int, h: Int, ox: Int, oy: Int, c: FloatArray): IntArray {
+        val m = Matrix()
+        m.setPolyToPoly(floatArrayOf(0f, 0f, 8f, 0f, 8f, 8f, 0f, 8f), 0, c, 0, 4)
+        val out = IntArray(576)
+        val p = FloatArray(2)
+        val fr = floatArrayOf(0.25f, 0.5f, 0.75f)
+        var k = 0
+        for (r in 0..7) for (f in 0..7) for (a in fr) for (b in fr) {
+            p[0] = f + a; p[1] = r + b
+            m.mapPoints(p)
+            val x = (p[0].toInt() - ox).coerceIn(0, w - 1); val y = (p[1].toInt() - oy).coerceIn(0, h - 1)
+            out[k++] = g[y * w + x]
+        }
+        return out
+    }
+
+    private fun quadOf(b: Vision.Board): FloatArray {
+        val x1 = b.x + 8 * b.s; val y1 = b.y + 8 * b.s
+        return floatArrayOf(b.x, b.y, x1, b.y, x1, y1, b.x, y1)
+    }
+
+    /** Tandai petak yang tertutup hint (garis asal-tujuan + sekitarnya). */
+    private fun markOverlay(moves: List<String>) {
+        val mk = BooleanArray(64)
+        val wb = whiteBottom
+        fun mark(x: Double, y: Double) {
+            val c = Math.floor(x).toInt(); val r = Math.floor(y).toInt()
+            if (c in 0..7 && r in 0..7) mk[r * 8 + c] = true
+        }
+        val off = doubleArrayOf(-0.3, 0.0, 0.3)
+        for (mv in moves) {
+            if (mv.length < 4) continue
+            val f1 = mv[0] - 'a'; val r1 = mv[1] - '1'; val f2 = mv[2] - 'a'; val r2 = mv[3] - '1'
+            val c1 = (if (wb) f1 else 7 - f1).toDouble(); val w1 = (if (wb) 7 - r1 else r1).toDouble()
+            val c2 = (if (wb) f2 else 7 - f2).toDouble(); val w2 = (if (wb) 7 - r2 else r2).toDouble()
+            for (t in 0..24) {
+                val u = t / 24.0
+                val x = c1 + (c2 - c1) * u + 0.5; val y = w1 + (w2 - w1) * u + 0.5
+                for (dx in off) for (dy in off) mark(x + dx, y + dy)
+            }
+        }
+        ovMask = mk; ovAny = moves.isNotEmpty(); ovRef = null
+        refDue = SystemClock.uptimeMillis() + 90
+    }
+
+    /**
+     * Cek murah apakah ada bidak yang bergerak. Petak biasa dibandingkan dengan frame saat posisi dibaca
+     * (berlaku sejak detik pertama); petak yang tertutup hint dibandingkan dengan frame saat hint tampil.
+     */
     private fun boardChanged(): Boolean {
-        if (SystemClock.uptimeMillis() < refDue) return false
         val cur = boardSig() ?: return false
-        val ref = sigRef
-        if (ref == null) { sigRef = cur; return false }
-        return sigDiff(cur, ref) >= 2
+        val base = baseSig ?: return false
+        val ov = ovMask
+        var ref = ovRef
+        val now = SystemClock.uptimeMillis()
+        if (ovAny && ref == null && now >= refDue) { ovRef = cur; ref = cur }
+        val t = BooleanArray(64)
+        var any = false
+        for (sq in 0 until 64) {
+            val o = sq * 9
+            var rf: IntArray = base
+            if (ov[sq]) { rf = ref ?: continue } else if (base[o] == POISON) continue
+            var d = 0
+            for (j in 0 until 9) d += abs(cur[o + j] - rf[o + j])
+            if (d >= 40) { t[sq] = true; any = true }
+        }
+        trig = t
+        return any
     }
 
     private fun updateMini() {
@@ -529,13 +600,19 @@ class OverlayService : Service() {
                     if (!boardOk || dirty) {
                         if (dirty || now - lastScan > 250) { lastScan = now; process() }
                     } else if (boardChanged()) {
-                        // bidak bergerak: hapus panah lama seketika lalu analisa posisi baru
-                        clearArrows(); lastScan = now; process()
-                    } else if (now - lastScan > (if (hasArrows) 3000 else 1200)) {
+                        lastScan = now; process() // bidak bergerak: baca ulang & analisa seketika
+                    } else if (now - lastScan > (if (hasArrows) 5000 else 1200)) {
                         lastScan = now; forceFull = true; process() // jaring pengaman (baca penuh)
+                    }
+                    // penjaga: kalau mesin tidak menjawab, minta ulang
+                    val fen = lastFen
+                    if (!resultShown && fen != null && now - searchAt > speedMs[speedIdx] + 1500) {
+                        searchAt = now
+                        engine?.search(fen, speedMs[speedIdx])
                     }
                 }
             } catch (e: Exception) { setStatus("Error: ${e.message}") }
+            bg.removeCallbacks(this)
             bg.postDelayed(this, 40)
         }
     }
@@ -551,8 +628,8 @@ class OverlayService : Service() {
             val gr = grabRegion(b0)
             if (gr != null) {
                 val bb = Vision.Board(b0.x - regX, b0.y - regY, b0.s)
-                val cur = readSig
-                if (cur != null && Vision.present(gr, regW, regH, bb)) {
+                val cur = sigFromGray(gr, regW, regH, regX, regY, quadOf(b0))
+                if (Vision.present(gr, regW, regH, bb)) {
                     val base = baseSig!!
                     val mask = BooleanArray(64)
                     for (sq in 0 until 64) {
@@ -574,6 +651,7 @@ class OverlayService : Service() {
                 val sq = Bitmap.createBitmap(768, 768, Bitmap.Config.ARGB_8888)
                 Canvas(sq).drawBitmap(bmp, mx, Paint(Paint.FILTER_BITMAP_FLAG))
                 raw = vision.read(gray(sq), 768, 768, Vision.Board(0f, 0f, 96f))
+                sigNow = sigFromGray(gray(bmp), bmp.width, bmp.height, 0, 0, m)
                 corners = m; main.post { arrows.corners = m }
             } else {
                 val g = gray(bmp)
@@ -590,8 +668,7 @@ class OverlayService : Service() {
                 raw = vision.read(g, bmp.width, bmp.height, b)
                 val x1 = b.x + 8 * b.s; val y1 = b.y + 8 * b.s
                 val c = floatArrayOf(b.x, b.y, x1, b.y, x1, y1, b.x, y1)
-                // tanda tangan dasar hanya valid jika papan sudah dikenal sebelum capture ini
-                sigNow = if (detected) null else readSig
+                sigNow = sigFromGray(g, bmp.width, bmp.height, 0, 0, c)
                 corners = c; main.post { arrows.corners = c }
             }
             forceFull = false
@@ -621,10 +698,15 @@ class OverlayService : Service() {
             else grid = sn
         } else rejKey = null
         snapPrev = grid
-        if (m == null) {
-            baseRaw = if (whiteBottom) grid else Vision.rotate(grid)
-            baseSig = sigNow
+        val acc = if (whiteBottom) grid else Vision.rotate(grid)
+        val sg = sigNow?.clone()
+        if (sg != null) {
+            // petak yang hasil akhirnya dikoreksi (bukan apa yang dilihat piksel) harus dibaca ulang lain kali
+            for (r in 0..7) for (c in 0..7) if (acc[r][c] != rawGrid[r][c]) java.util.Arrays.fill(sg, (r * 8 + c) * 9, (r * 8 + c) * 9 + 9, POISON)
         }
+        baseRaw = acc
+        baseSig = sg
+        readSig = sigNow
         return grid
     }
 
@@ -660,35 +742,43 @@ class OverlayService : Service() {
         if (Vision.inCheck(g, turn != 'w')) turn = if (turn == 'w') 'b' else 'w'
         lastAnalyzed = key; prevGrid = g
         engine?.multiPv = if (fastMode) 1 else 3
-        engine?.search("$key $turn ${Vision.castling(g)} - 0 1", speedMs[speedIdx])
+        val fen = "$key $turn ${Vision.castling(g)} - 0 1"
+        lastFen = fen; searchAt = SystemClock.uptimeMillis(); resultShown = false
+        engine?.search(fen, speedMs[speedIdx])
     }
 
     private fun process() {
         dirty = false
-        var g = readBoard()
+        val g = readBoard()
         if (g == null) { boardOk = false; clearArrows(); lastStable = null; lastAnalyzed = null; forceFull = true; return }
         boardOk = true
         var key = Vision.fen(g)
-        if (key == lastAnalyzed) { lastStable = key; sigRef = null; refDue = SystemClock.uptimeMillis() + 90; return }
+        if (key == lastAnalyzed) {
+            lastStable = key
+            if (hasArrows) {
+                // pemicu palsu: petak yang memicu ternyata tertutup hint, pelajari supaya tidak memicu lagi
+                val mk = ovMask.clone(); val t = trig
+                for (i in 0 until 64) if (t[i]) mk[i] = true
+                ovMask = mk; ovAny = true; ovRef = null; refDue = SystemClock.uptimeMillis() + 90
+            }
+            return
+        }
         clearArrows()
-        // pastikan animasi langkah selesai: cukup bandingkan tanda tangan layar (murah), baca ulang hanya jika masih bergerak
+        startSearch(g) // langsung mulai (spekulatif) — verifikasi jalan paralel dengan mesin
         var tries = 0
-        while (tries < 5) {
+        while (tries < 6 && !hasArrows) {
             val rs = readSig
-            Thread.sleep(30)
+            Thread.sleep(25)
+            if (hasArrows) break
             val cur = boardSig()
             if (rs != null && cur != null && sigDiff(rs, cur) == 0) break
             val g2 = readBoard()
-            if (g2 == null) { boardOk = false; lastStable = null; lastAnalyzed = null; return }
+            if (g2 == null) { boardOk = false; lastStable = null; lastAnalyzed = null; forceFull = true; return }
+            tries++
             val k2 = Vision.fen(g2)
-            val same = k2 == key
-            g = g2; key = k2; tries++
-            if (key == lastAnalyzed) { lastStable = key; sigRef = null; refDue = SystemClock.uptimeMillis() + 90; return }
-            if (same) break
+            if (k2 != key) { key = k2; startSearch(g2) } // layar masih bergerak: mulai ulang untuk posisi terbaru
         }
         lastStable = key
-        startSearch(g!!)
-        sigRef = null; refDue = SystemClock.uptimeMillis() + 90
     }
 
     /** Dipanggil saat float ⚡ ditekan: satu kali analisa. */
@@ -715,8 +805,10 @@ class OverlayService : Service() {
     /** Mode fast: tampilkan satu kotak sekali saja saat waktu berpikir habis; tidak berubah lagi. */
     private fun showFast(mv: String, cp: Int, depth: Int) {
         if (!fastMode || (!analyzing && !oneShot)) return
+        resultShown = true
+        markOverlay(listOf(mv))
         hasArrows = true
-        lastShow = SystemClock.uptimeMillis(); sigRef = null; refDue = lastShow + 90
+        lastShow = SystemClock.uptimeMillis()
         settleSoon()
         arrows.setBox(mv)
         val ev = cp * (if (turn == 'w') 1 else -1)
@@ -729,8 +821,10 @@ class OverlayService : Service() {
         if (fastMode) return
         val best = lines.firstOrNull() ?: return
         if (!analyzing && !oneShot) return
+        resultShown = true
+        markOverlay(lines.map { it.move })
         hasArrows = true
-        lastShow = SystemClock.uptimeMillis(); sigRef = null; refDue = lastShow + 90
+        lastShow = SystemClock.uptimeMillis()
         settleSoon()
         arrows.setArrows(lines.map { l ->
             val d = best.cp - l.cp
