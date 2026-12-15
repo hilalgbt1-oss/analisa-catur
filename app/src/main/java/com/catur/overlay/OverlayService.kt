@@ -42,12 +42,12 @@ class OverlayService : Service() {
     private var calib: CalibrationView? = null
     private var engine: Engine? = null
 
-    private val speedNames = listOf("⚡ 0.3 dtk", "1 dtk", "3 dtk", "Deep 8 dtk")
-    private val speedMs = listOf(300, 1000, 3000, 8000)
+    private val speedNames = listOf("0.1 dtk", "0.3 dtk", "1 dtk", "3 dtk", "Deep 8 dtk")
+    private val speedMs = listOf(100, 300, 1000, 3000, 8000)
     private val eloNames = listOf("Maks", "2800", "2200", "1700", "1320")
     private val eloVals = listOf(0, 2800, 2200, 1700, 1320)
     private val speedBtns = ArrayList<MenuButton>()
-    private val speedLabels = listOf("0.3 dtk", "1 dtk", "3 dtk", "Deep 8s")
+    private val speedLabels = listOf("0.1 dtk", "0.3 dtk", "1 dtk", "3 dtk", "Deep 8s")
     private lateinit var pageMain: LinearLayout
     private lateinit var pageTheme: LinearLayout
     private lateinit var panelScroll: MaxHeightScroll
@@ -61,7 +61,7 @@ class OverlayService : Service() {
     @Volatile private var manual: FloatArray? = null // sudut hasil atur manual
     @Volatile private var orientMode = 0 // 0 auto, 1 putih di bawah, 2 hitam di bawah
     @Volatile private var turnMode = 0 // 0 auto, 1 putih, 2 hitam
-    @Volatile private var speedIdx = 0
+    @Volatile private var speedIdx = 1
     @Volatile private var fastMode = true
     @Volatile private var eloIdx = 0
     @Volatile private var dirty = true
@@ -118,6 +118,10 @@ class OverlayService : Service() {
     private var regW = 0
     private var regH = 0
 
+    /** Waktu berpikir efektif: mode otomatis selalu 0.1 dtk supaya langkah langsung jalan. */
+    private fun thinkMs() = if (autoPlay) 100 else speedMs[speedIdx]
+    private fun speedName() = if (autoPlay) "0.1 dtk (otomatis)" else speedNames[speedIdx]
+
     private fun resetBase() { baseRaw = null; baseSig = null; snapPrev = null; rejKey = null; forceFull = true }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -163,7 +167,7 @@ class OverlayService : Service() {
 
         manual = if (Prefs.getInt(this, "manual", 0) == 1) Prefs.corners(this) else null
         orientMode = Prefs.getInt(this, "orient", 0).coerceIn(0, 2)
-        speedIdx = Prefs.getInt(this, "speed", 0).coerceIn(0, 3)
+        speedIdx = Prefs.getInt(this, "speed", 1).coerceIn(0, 4)
         fastMode = Prefs.getInt(this, "fast", 1) == 1
         hintMode = Prefs.getInt(this, "hint", 0).coerceIn(0, Hint.names.size - 1)
         autoPlay = Prefs.getInt(this, "auto", 0) == 1
@@ -374,13 +378,16 @@ class OverlayService : Service() {
         modeB.setActive(fastMode, Color.rgb(255, 196, 60))
         pageMain.addView(full(rowOf(eloB, modeB)))
         pageMain.addView(TextView(this).apply { text = "Kecepatan berpikir"; setTextColor(Color.rgb(150, 170, 195)); textSize = 11f; setPadding(dp(2), dp(8), 0, dp(4)) })
-        val sp = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (i in 0 until 4) {
-            val b = mb(IconView.SPEED, speedLabels[i], true) { speedIdx = i; Prefs.putInt(this, "speed", i); refreshSpeed(); rescan() }
-            speedBtns.add(b)
-            sp.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = dp(5) })
+        for (rowRange in listOf(0..2, 3..4)) {
+            val sp = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (i in rowRange) {
+                val b = mb(IconView.SPEED, speedLabels[i], true) { speedIdx = i; Prefs.putInt(this, "speed", i); refreshSpeed(); rescan() }
+                speedBtns.add(b)
+                sp.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i != rowRange.first) leftMargin = dp(5) })
+            }
+            if (rowRange.last == 4) sp.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(5) })
+            pageMain.addView(sp, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5) })
         }
-        pageMain.addView(sp)
         refreshSpeed()
 
         pageMain.addView(sectionLabel("Papan"))
@@ -771,9 +778,9 @@ class OverlayService : Service() {
                     if (engine?.pondering == true && now - ponderAt > 20000) { engine?.stopPonder(); ponderKey = null }
                     // penjaga: kalau mesin tidak menjawab, minta ulang
                     val fen = lastFen
-                    if (!resultShown && fen != null && now - searchAt > speedMs[speedIdx] + 1500) {
+                    if (!resultShown && fen != null && now - searchAt > thinkMs() + 1500) {
                         searchAt = now
-                        engine?.search(fen, speedMs[speedIdx])
+                        engine?.search(fen, thinkMs())
                     }
                 }
             } catch (e: Exception) { setStatus("Error: ${e.message}") }
@@ -919,7 +926,7 @@ class OverlayService : Service() {
         engine?.multiPv = if (fastMode) 1 else 3
         lastFen = fen; searchAt = nowT; resultShown = false
         // "0,3 dtk" dihitung sejak langkah terdeteksi: waktu yang sudah terpakai membaca papan dikurangi
-        val sp = speedMs[speedIdx]
+        val sp = thinkMs()
         val spent = nowT - changeAt
         val ms = if (spent in 0..1500) maxOf((sp * 0.4).toInt(), (sp - spent).toInt()) else sp
         engine?.search(fen, ms)
@@ -1065,7 +1072,7 @@ class OverlayService : Service() {
         val g2 = Rules.applyUci(g1, pm) ?: return
         ponderKey = Vision.fen(g2); ponderAt = SystemClock.uptimeMillis()
         engine?.multiPv = if (fastMode) 1 else 3
-        engine?.ponder(fen, "$mv $pm", speedMs[speedIdx])
+        engine?.ponder(fen, "$mv $pm", thinkMs())
     }
 
     private fun onFinalMain(mv: String, pm: String?, cp: Int, depth: Int) {
@@ -1087,7 +1094,7 @@ class OverlayService : Service() {
         arrows.setBox(mv)
         val ev = cp * (if (turn == 'w') 1 else -1)
         val evs = if (abs(cp) >= 9000) "Mat" else String.format("%+.2f", ev / 100.0)
-        setStatus("FAST ${speedNames[speedIdx]} · Eval $evs (d$depth)\ngiliran ${if (turn == 'w') "Putih" else "Hitam"}: $mv")
+        setStatus("FAST ${speedName()} · Eval $evs (d$depth)\ngiliran ${if (turn == 'w') "Putih" else "Hitam"}: $mv")
         tapLabel?.let { it.text = " ★ $mv  $evs "; it.visibility = View.VISIBLE }
     }
 
