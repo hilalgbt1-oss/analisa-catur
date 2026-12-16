@@ -91,7 +91,7 @@ class MainActivity : Activity() {
         buildFloat(col)
         buildEngine(col)
         buildGuide(col)
-        col.addView(label(this, "Versi 2.7  \u00B7  Stockfish 16", 12f, LQ.text3).apply { gravity = Gravity.CENTER; setPadding(0, dp(24), 0, 0) })
+        col.addView(label(this, "Versi 2.8  \u00B7  Stockfish 16", 12f, LQ.text3).apply { gravity = Gravity.CENTER; setPadding(0, dp(24), 0, 0) })
         preview.update(cfg())
         root.requestApplyInsets()
     }
@@ -159,7 +159,7 @@ class MainActivity : Activity() {
         statusHolder.addView(statusRow("Tampil di atas aplikasi lain", "Wajib, supaya penanda bisa muncul di papan.", canDraw, "Aktif", "Izinkan") {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         })
-        statusHolder.addView(statusRow("Layanan aksesibilitas", "Opsional, untuk menjalankan langkah otomatis.", accessibilityOn(), "Aktif", "Buka") {
+        statusHolder.addView(statusRow("Layanan aksesibilitas", "Untuk langkah otomatis dan agar analisa tetap jalan saat layar direkam.", accessibilityOn(), "Aktif", "Buka") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
         statusHolder.addView(statusRow("Float analisa", "Bubble yang kamu ketuk di atas papan.", run, "Berjalan", "Mati") {})
@@ -263,6 +263,7 @@ class MainActivity : Activity() {
         }
         card.addView(flow)
         card.addView(LSlider(this, "Ukuran float", 40, 90, FloatIcons.sizeDp(this), { "$it dp" }) { Prefs.putInt(this, FloatIcons.K_SIZE, it) })
+        card.addView(LSlider(this, "Opacity float", 15, 100, Prefs.getInt(this, FloatIcons.K_OP, 100), { "$it%" }) { Prefs.putInt(this, FloatIcons.K_OP, it) })
         col.addView(card, LinearLayout.LayoutParams(-1, -2))
     }
 

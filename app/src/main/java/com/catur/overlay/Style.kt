@@ -101,6 +101,8 @@ object FloatIcons {
     const val K_ICON = "fi"
     const val K_SIZE = "fi_size"
     const val K_REV = "fi_rev"
+    const val K_OP = "fi_op"
+    fun alpha(c: Context) = Prefs.getInt(c, K_OP, 100).coerceIn(15, 100) / 100f
     fun current(c: Context) = Prefs.getInt(c, K_ICON, PAWN)
     fun sizeDp(c: Context) = Prefs.getInt(c, K_SIZE, 58).coerceIn(40, 90)
 }

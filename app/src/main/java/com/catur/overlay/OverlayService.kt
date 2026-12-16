@@ -40,7 +40,9 @@ class OverlayService : Service() {
                 bubbleView?.let { v ->
                     val fs = dp(FloatIcons.sizeDp(this))
                     v.layoutParams = LinearLayout.LayoutParams(fs, fs)
-                    v.reload(); v.requestLayout()
+                    tapRoot?.alpha = FloatIcons.alpha(this)
+                    v.alpha = FloatIcons.alpha(this)
+                v.reload(); v.requestLayout()
                 }
             }
         }
@@ -96,6 +98,7 @@ class OverlayService : Service() {
     @Volatile private var whiteBottom = true
     private lateinit var vision: Vision
     private lateinit var capThread: HandlerThread
+    private val capHandler by lazy { Handler(capThread.looper) }
     private val frameLock = Any()
     private var held: Image? = null
     @Volatile private var seq = 0L
@@ -132,6 +135,8 @@ class OverlayService : Service() {
     @Volatile private var lastShow = 0L
     @Volatile private var forceFull = true
     private var baseRaw: Array<CharArray>? = null
+    /** Bacaan terakhir, untuk petak yang tertutup float. */
+    private var memo: Array<CharArray>? = null
     private var baseSig: IntArray? = null
     private var snapPrev: Array<CharArray>? = null
     private var rejKey: String? = null
@@ -153,7 +158,7 @@ class OverlayService : Service() {
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (projection != null || intent == null) return START_NOT_STICKY
+        if (running || intent == null) return START_NOT_STICKY
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("cf", "Catur Float", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, "cf").setContentTitle("Catur Float aktif")
@@ -171,21 +176,12 @@ class OverlayService : Service() {
         val mp = mpm.getMediaProjection(intent.getIntExtra("code", 0), data)
         projection = mp
         mp.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { main.post { stopSelf() } }
+            override fun onStop() { main.post { startShotMode() } }
         }, main)
         reader = ImageReader.newInstance(sw, sh, PixelFormat.RGBA_8888, 3)
         capThread = HandlerThread("capture").also { it.start() }
         // simpan selalu frame TERBARU supaya analisa kedua dst tidak memakai gambar basi
-        reader!!.setOnImageAvailableListener({ r ->
-            synchronized(frameLock) {
-                try {
-                    held?.close(); held = null
-                    held = r.acquireLatestImage()
-                    seq++
-                    if (::bg.isInitialized) { bg.removeCallbacks(tick); bg.post(tick) }
-                } catch (_: Exception) {}
-            }
-        }, Handler(capThread.looper))
+        reader!!.setOnImageAvailableListener({ frameListener(it) }, capHandler)
         vdisplay = mp.createVirtualDisplay("cf", sw, sh, dm.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, null)
 
@@ -264,7 +260,7 @@ class OverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     main.removeCallbacks(longRun)
-                    if (!moved) onTap() else dock(win, lp)
+                    if (!moved) onTap()
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> { main.removeCallbacks(longRun); true }
@@ -347,6 +343,7 @@ class OverlayService : Service() {
 
         val fs = dp(FloatIcons.sizeDp(this))
         val bubble = FloatIconView(this).apply { layoutParams = LinearLayout.LayoutParams(fs, fs) }
+        bubble.alpha = FloatIcons.alpha(this)
         bubbleView = bubble
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; visibility = View.GONE
@@ -497,6 +494,7 @@ class OverlayService : Service() {
                 addView(icon)
             }
             tapIcon = icon; tapRoot = r
+            r.alpha = FloatIcons.alpha(this)
             tapParams = floatParams(0, dp(96))
             makeDraggable(icon, r, tapParams, { analyzeOnce() }, null)
             wm.addView(r, tapParams)
@@ -603,7 +601,7 @@ class OverlayService : Service() {
             }
         }
         ovMask = mk; ovAny = moves.isNotEmpty(); ovRef = null
-        refDue = SystemClock.uptimeMillis() + 220
+        refDue = SystemClock.uptimeMillis() + refDelay()
     }
 
     /**
@@ -614,12 +612,14 @@ class OverlayService : Service() {
         val cur = boardSig() ?: return false
         val base = baseSig ?: return false
         val ov = ovMask
+        val hide = covered(corners)
         var ref = ovRef
         val now = SystemClock.uptimeMillis()
         if (ovAny && ref == null && now >= refDue) { ovRef = cur; ref = cur }
         val t = BooleanArray(64)
         var any = false
         for (sq in 0 until 64) {
+            if (hide[sq]) continue
             val o = sq * 9
             var rf: IntArray = base
             if (ov[sq]) { rf = ref ?: continue } else if (base[o] == POISON) continue
@@ -649,27 +649,88 @@ class OverlayService : Service() {
 
 
     // ---------- Capture & analisa ----------
-    /** Float tidak pernah disembunyikan; kalau menutupi papan, geser ke luar papan. */
-    private fun dock(v: View?, lp: WindowManager.LayoutParams) {
-        val c = corners ?: return
-        if (v == null || !boardOk || panelOpen || v.width == 0) return
-        val loc = IntArray(2); v.getLocationOnScreen(loc)
-        val l = minOf(c[0], c[6]); val r = maxOf(c[2], c[4])
-        val t = minOf(c[1], c[3]); val b = maxOf(c[5], c[7])
-        if (!(loc[0] < r && loc[0] + v.width > l && loc[1] < b && loc[1] + v.height > t)) return
-        val off = loc[1] - lp.y
-        val above = (t - v.height - dp(4)).toInt() - off
-        val below = (b + dp(4)).toInt() - off
-        val fitBelow = below + off + v.height <= curH()
-        lp.y = when {
-            above >= 0 && (loc[1] + v.height / 2 < (t + b) / 2 || !fitBelow) -> above
-            fitBelow -> below
-            else -> return
+    /** Petak (koordinat gambar) yang tertutup float; isinya tidak dibaca, pakai hasil sebelumnya. */
+    private fun covered(c: FloatArray?): BooleanArray {
+        val out = BooleanArray(64)
+        if (c == null) return out
+        val views = listOfNotNull(bubbleView as View?, tapRoot)
+        val l = minOf(c[0], c[6]); val t = minOf(c[1], c[3])
+        val w = (maxOf(c[2], c[4]) - l) / 8f; val h = (maxOf(c[5], c[7]) - t) / 8f
+        val loc = IntArray(2)
+        for (v in views) {
+            if (v.width == 0 || !v.isAttachedToWindow) continue
+            v.getLocationOnScreen(loc)
+            for (r in 0..7) for (f in 0..7) {
+                val x = l + f * w; val y = t + r * h
+                // cukup tertutup berarti minimal seperlima lebar petak
+                val ox = minOf(x + w, (loc[0] + v.width).toFloat()) - maxOf(x, loc[0].toFloat())
+                val oy = minOf(y + h, (loc[1] + v.height).toFloat()) - maxOf(y, loc[1].toFloat())
+                if (ox > w * 0.2f && oy > h * 0.2f) out[r * 8 + f] = true
+            }
         }
-        try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
+        return out
     }
 
-    private fun dockAll() { main.post { dock(root, bubbleParams); if (tapRoot != null) dock(tapRoot, tapParams) } }
+    // ---------- mode rekam layar ----------
+    @Volatile private var shotMode = false
+    private fun refDelay() = if (shotMode) 800L else 220L
+
+    private fun frameListener(r: ImageReader) {
+        synchronized(frameLock) {
+            try {
+                held?.close(); held = null
+                held = r.acquireLatestImage()
+                seq++
+                if (::bg.isInitialized) { bg.removeCallbacks(tick); bg.post(tick) }
+            } catch (_: Exception) {}
+        }
+    }
+
+    /** Perekam layar mengambil alih MediaProjection: float tetap hidup, layar dibaca lewat Aksesibilitas. */
+    private fun startShotMode() {
+        if (shotMode || !running) return
+        shotMode = true
+        try { vdisplay?.release() } catch (_: Exception) {}
+        vdisplay = null; projection = null
+        if (Build.VERSION.SDK_INT < 30 || !MoveService.enabled())
+            Toast.makeText(this, "Aktifkan Aksesibilitas Catur Float (Android 11+) agar analisa jalan saat merekam", Toast.LENGTH_LONG).show()
+        main.post(shotLoop)
+    }
+
+    private val shotLoop = object : Runnable {
+        override fun run() {
+            if (!running) return
+            if ((analyzing || tapRoot != null) && !panelOpen) MoveService.shot { bm -> if (bm != null && running) capHandler.post { pushShot(bm) } }
+            main.postDelayed(this, 350)
+        }
+    }
+
+    /** Masukkan tangkapan layar ke ImageReader supaya jalur baca papan tetap sama. */
+    private fun pushShot(bm: Bitmap) {
+        try {
+            var r = reader
+            if (r == null || r.width != bm.width || r.height != bm.height || r.surface == null || !shotReader) {
+                synchronized(frameLock) { held?.close(); held = null }
+                reader?.setOnImageAvailableListener(null, null); reader?.close()
+                r = ImageReader.newInstance(bm.width, bm.height, PixelFormat.RGBA_8888, 3)
+                r.setOnImageAvailableListener({ frameListener(it) }, capHandler)
+                reader = r; shotReader = true
+            }
+            val cv = r!!.surface.lockCanvas(null)
+            cv.drawBitmap(bm, 0f, 0f, null)
+            r.surface.unlockCanvasAndPost(cv)
+        } catch (_: Exception) {} finally { bm.recycle() }
+    }
+    private var shotReader = false
+
+    /** Tunggu frame yang sudah tidak memuat penanda. */
+    private fun waitFresh(ms: Long) {
+        Thread.sleep(ms)
+        if (!shotMode) return
+        val s = seq; val end = SystemClock.uptimeMillis() + 1500
+        // frame baru diproses di thread capture, jadi aman ditunggu di sini
+        while (seq == s && SystemClock.uptimeMillis() < end) Thread.sleep(30)
+    }
 
     /** Ambil layar terbaru. */
     private fun grab(): Bitmap? {
@@ -813,6 +874,8 @@ class OverlayService : Service() {
                         for (j in 0 until 9) d += abs(cur[sq * 9 + j] - base[sq * 9 + j])
                         mask[sq] = d >= 20
                     }
+                    val hide = covered(quadOf(b0))
+                    for (sq in 0 until 64) if (hide[sq]) mask[sq] = false
                     raw = vision.readMasked(gr, regW, regH, bb, mask, baseRaw!!)
                     sigNow = cur
                 }
@@ -854,6 +917,8 @@ class OverlayService : Service() {
             forceFull = false
         }
         val rawGrid = raw!!
+        val hidden = covered(corners.takeIf { m == null } ?: m)
+        memo?.let { old -> for (sq in 0 until 64) if (hidden[sq]) rawGrid[sq / 8][sq % 8] = old[sq / 8][sq % 8] }
         whiteBottom = when (orientMode) {
             1 -> true
             2 -> false
@@ -885,6 +950,7 @@ class OverlayService : Service() {
             for (r in 0..7) for (c in 0..7) if (acc[r][c] != rawGrid[r][c]) java.util.Arrays.fill(sg, (r * 8 + c) * 9, (r * 8 + c) * 9 + 9, POISON)
         }
         baseRaw = acc
+        memo = Array(8) { acc[it].clone() }
         baseSig = sg
         readSig = sigNow
         return grid
@@ -954,8 +1020,9 @@ class OverlayService : Service() {
         if (!Vision.present(gr, regW, regH, bb)) return false
         val cur = sigFromGray(gr, regW, regH, regX, regY, quadOf(b0))
         val mask = BooleanArray(64)
+        val hide = covered(corners)
         for (sq in 0 until 64) {
-            if (ov[sq] || base[sq * 9] == POISON) continue
+            if (ov[sq] || hide[sq] || base[sq * 9] == POISON) continue
             var d = 0
             for (j in 0 until 9) d += abs(cur[sq * 9 + j] - base[sq * 9 + j])
             mask[sq] = d >= 20
@@ -975,12 +1042,11 @@ class OverlayService : Service() {
             if (!forced && samePosition()) return
             restore = !forced
             clearArrows()
-            Thread.sleep(120) // tunggu frame tanpa penanda
+            waitFresh(120)
         }
         val g = readBoard()
         if (g == null) { boardOk = false; clearArrows(); lastStable = null; lastAnalyzed = null; forceFull = true; return }
         boardOk = true
-        dockAll()
         var key = Vision.fen(g)
         if (key == lastAnalyzed) {
             lastStable = key
@@ -1016,7 +1082,7 @@ class OverlayService : Service() {
         bg.post {
             try {
                 clearArrows()
-                Thread.sleep(150)
+                waitFresh(150)
                 val g = readBoard()
                 if (g == null) {
                     main.post { tapIcon?.text = "⚡" }
@@ -1165,6 +1231,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         running = false
+        main.removeCallbacks(shotLoop)
         try { getSharedPreferences("cf", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefListener) } catch (_: Exception) {}
         analyzing = false
         try { bg.removeCallbacksAndMessages(null); bgThread.quitSafely() } catch (_: Exception) {}

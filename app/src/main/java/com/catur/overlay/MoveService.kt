@@ -3,7 +3,10 @@ package com.catur.overlay
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.os.Build
+import android.view.Display
 import android.graphics.PointF
 import android.view.accessibility.AccessibilityEvent
 
@@ -14,6 +17,24 @@ class MoveService : AccessibilityService() {
         /** Paket aplikasi yang terakhir tampil di depan (dipakai bot Geometry Dash). */
         @Volatile var pkg: String? = null
         fun enabled() = instance != null
+
+        /** Tangkapan layar lewat Aksesibilitas (Android 11+): tidak bentrok dengan perekam layar. */
+        fun shot(done: (Bitmap?) -> Unit): Boolean {
+            val s = instance ?: return false
+            if (Build.VERSION.SDK_INT < 30) return false
+            return try {
+                s.takeScreenshot(Display.DEFAULT_DISPLAY, s.mainExecutor, object : TakeScreenshotCallback {
+                    override fun onSuccess(r: ScreenshotResult) {
+                        val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                        val bm = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                        hw?.recycle(); r.hardwareBuffer.close()
+                        done(bm)
+                    }
+                    override fun onFailure(errorCode: Int) { done(null) }
+                })
+                true
+            } catch (_: Exception) { false }
+        }
 
         /** Ketuk titik-titik berurutan (mis. petak asal lalu petak tujuan). gaps[i] = jeda setelah ketukan ke-i. */
         /** Satu ketukan singkat (8 ms) tanpa jeda: untuk bot yang butuh reaksi secepat mungkin. */
