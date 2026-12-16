@@ -43,7 +43,16 @@ jobs:
           cp target/aarch64-linux-android/release/libcaturfast.so ../app/src/main/jniLibs/arm64-v8a/
           ls -la ../app/src/main/jniLibs/arm64-v8a
       - name: Build
-        run: gradle assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon 2>&1 | tee build.log
+      - name: Laporkan error build
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { echo '```'; grep -E "^e: |error:|What went wrong|Execution failed|Unresolved|FAILED" -A2 build.log | head -80; echo '```'; } > err.txt
+          gh api repos/${{ github.repository }}/commits/${{ github.sha }}/comments -f body="$(cat err.txt)" > /dev/null
       - name: Cek ukuran APK (harus di bawah 60 MB)
         run: |
           SZ=$(stat -c %s app/build/outputs/apk/debug/app-debug.apk)
