@@ -91,7 +91,7 @@ class MainActivity : Activity() {
         buildFloat(col)
         buildEngine(col)
         buildGuide(col)
-        col.addView(label(this, "Versi 2.6  \u00B7  Stockfish 16  \u00B7  inti Rust", 12f, LQ.text3).apply { gravity = Gravity.CENTER; setPadding(0, dp(24), 0, 0) })
+        col.addView(label(this, "Versi 2.7  \u00B7  Stockfish 16", 12f, LQ.text3).apply { gravity = Gravity.CENTER; setPadding(0, dp(24), 0, 0) })
         preview.update(cfg())
         root.requestApplyInsets()
     }
@@ -245,7 +245,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildFloat(col: LinearLayout) {
-        col.addView(sectionHead(this, "Ikon float", "Gambar bawaan adalah pion biru. Ganti kapan saja, termasuk dengan fotomu."))
+        col.addView(sectionHead(this, "Ikon float"))
         val card = GlassCard(this)
         val flow = FlowLayout(this, dp(10))
         val ids = ArrayList<Int>().apply {
@@ -262,7 +262,6 @@ class MainActivity : Activity() {
             tiles.add(tile); flow.addView(tile)
         }
         card.addView(flow)
-        card.addView(label(this, "Kotak terakhir memakai fotomu sendiri dari galeri.", 12f, LQ.text3).apply { setPadding(dp(2), dp(10), 0, 0) })
         card.addView(LSlider(this, "Ukuran float", 40, 90, FloatIcons.sizeDp(this), { "$it dp" }) { Prefs.putInt(this, FloatIcons.K_SIZE, it) })
         col.addView(card, LinearLayout.LayoutParams(-1, -2))
     }
@@ -283,7 +282,6 @@ class MainActivity : Activity() {
             addView(label(context, v, 14f, if (ok) LQ.text else LQ.bad, true))
         }
         card.addView(kv("Mesin catur", "Stockfish 16"))
-        card.addView(kv("Inti Rust", if (Native.ok) "Aktif" else "Tidak termuat", Native.ok))
         card.addView(kv("Pengenal bidak", if (Native.ok) "Di perangkat, tanpa internet" else "Tidak tersedia", Native.ok))
         col.addView(card, LinearLayout.LayoutParams(-1, -2))
     }

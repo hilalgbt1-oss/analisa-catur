@@ -58,13 +58,11 @@ class OverlayService : Service() {
     private lateinit var root: LinearLayout
     private lateinit var panel: LinearLayout
     private lateinit var status: TextView
-    private lateinit var mini: TextView
     private lateinit var arrows: ArrowView
     private lateinit var bubbleParams: WindowManager.LayoutParams
     private lateinit var tapParams: WindowManager.LayoutParams
     private var tapRoot: LinearLayout? = null
     private var tapIcon: TextView? = null
-    private var tapLabel: TextView? = null
     private var calib: CalibrationView? = null
     private var engine: Engine? = null
 
@@ -104,6 +102,8 @@ class OverlayService : Service() {
     @Volatile private var seenSeq = -1L
     private var lastScan = 0L
     @Volatile private var hasArrows = false
+    @Volatile private var lastItems: List<HintItem> = emptyList()
+    @Volatile private var lastMoves: List<String> = emptyList()
     @Volatile private var boardOk = false
     @Volatile private var panelOpen = false
     private val settle = Runnable { seenSeq = seq }
@@ -204,7 +204,7 @@ class OverlayService : Service() {
         engine!!.onFinal = { mv, pm, cp, depth -> main.post { onFinalMain(mv, pm, cp, depth) } }
         engine!!.onBest = { hasLine -> resultShown = true; main.post {
             tapIcon?.text = "⚡"
-            if (!hasLine) { tapLabel?.text = " Skakmat / pat "; setStatus("Tidak ada langkah (skakmat/pat)") }
+            if (!hasLine) setStatus("Tidak ada langkah (skakmat/pat)")
         } }
         val ok = engine!!.start()
 
@@ -215,7 +215,6 @@ class OverlayService : Service() {
         if (!ok) setStatus("Stockfish gagal dijalankan")
         else setStatus("Siap. Papan dideteksi otomatis")
         bg.postDelayed(tick, 300)
-        main.post { updateMini() }
         return START_NOT_STICKY
     }
 
@@ -265,7 +264,7 @@ class OverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     main.removeCallbacks(longRun)
-                    if (!moved) onTap()
+                    if (!moved) onTap() else dock(win, lp)
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> { main.removeCallbacks(longRun); true }
@@ -337,7 +336,7 @@ class OverlayService : Service() {
 
     /** Buka layar pengaturan aplikasi (bentuk, warna, persen, ikon float). */
     private fun openSettings() {
-        panel.visibility = View.GONE; panelOpen = false; dirty = true; updateMini()
+        panel.visibility = View.GONE; panelOpen = false; dirty = true
         try { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) } catch (_: Exception) {}
     }
 
@@ -349,10 +348,6 @@ class OverlayService : Service() {
         val fs = dp(FloatIcons.sizeDp(this))
         val bubble = FloatIconView(this).apply { layoutParams = LinearLayout.LayoutParams(fs, fs) }
         bubbleView = bubble
-        mini = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 12f; visibility = View.GONE
-            setPadding(dp(10), dp(5), dp(10), dp(5)); background = round("#D9141C26", 10)
-        }
         panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; visibility = View.GONE
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -372,16 +367,16 @@ class OverlayService : Service() {
         pageMain = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         head.addView(FloatIconView(this, FloatIcons.PAWN), LinearLayout.LayoutParams(dp(42), dp(42)))
-        head.addView(titleBlock("Catur Float", "Stockfish 16 · inti Rust"),
+        head.addView(titleBlock("Catur Float", "Stockfish 16"),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
         head.addView(iconBtn(IconView.PALETTE) { openSettings() })
-        head.addView(iconBtn(IconView.CLOSE) { panel.visibility = View.GONE; panelOpen = false; dirty = true; updateMini() })
+        head.addView(iconBtn(IconView.CLOSE) { panel.visibility = View.GONE; panelOpen = false; dirty = true })
         pageMain.addView(head)
 
         pageMain.addView(sectionLabel("Analisa"))
         val startB = mb(if (analyzing) IconView.STOP else IconView.PLAY, if (analyzing) "Hentikan analisa" else "Mulai analisa (otomatis)") { b ->
             analyzing = !analyzing
-            if (analyzing) { oneShot = false; panel.visibility = View.GONE; panelOpen = false; updateMini() }
+            if (analyzing) { oneShot = false; panel.visibility = View.GONE; panelOpen = false }
             b.text = if (analyzing) "Hentikan analisa" else "Mulai analisa (otomatis)"
             b.setKind(if (analyzing) IconView.STOP else IconView.PLAY)
             b.setActive(analyzing, Color.rgb(0, 214, 120))
@@ -472,20 +467,19 @@ class OverlayService : Service() {
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(bubble); addView(mini)
+            addView(bubble)
         }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(row)
             addView(panel, LinearLayout.LayoutParams(dp(288), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
         }
-        bubbleParams = floatParams(20, 300)
+        bubbleParams = floatParams(0, 0)
         makeDraggable(bubble, root, bubbleParams, {
             panel.visibility = if (panel.visibility == View.GONE) View.VISIBLE else View.GONE
             panelOpen = panel.visibility == View.VISIBLE
             if (panelOpen) { fitPanel(); showPage(0) }
             dirty = true
-            updateMini()
         }, { stopSelf() })
         wm.addView(root, bubbleParams)
     }
@@ -498,32 +492,27 @@ class OverlayService : Service() {
                 background = round("#E6D84315", 12)
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
             }
-            val lab = TextView(this).apply {
-                setTextColor(Color.WHITE); textSize = 13f; visibility = View.GONE
-                setPadding(dp(8), dp(4), dp(8), dp(4)); background = round("#CC000000", 8)
-            }
             val r = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                addView(icon); addView(lab)
+                addView(icon)
             }
-            tapIcon = icon; tapLabel = lab; tapRoot = r
-            tapParams = floatParams(20, 520)
+            tapIcon = icon; tapRoot = r
+            tapParams = floatParams(0, dp(96))
             makeDraggable(icon, r, tapParams, { analyzeOnce() }, null)
             wm.addView(r, tapParams)
         } else if (!on && tapRoot != null) {
             try { wm.removeView(tapRoot) } catch (_: Exception) {}
-            tapRoot = null; tapIcon = null; tapLabel = null
+            tapRoot = null; tapIcon = null
             if (!analyzing) clearArrows()
             oneShot = false
         }
         b?.setActive(on, Color.rgb(255, 120, 60))
         panel.visibility = View.GONE
         panelOpen = false
-        updateMini()
         if (on) setStatus("Tap ⚡ untuk analisa posisi sekarang")
     }
 
-    private fun setStatus(t: String) { main.post { if (status.text.toString() != t) { status.text = t; updateMini(); settleSoon() } } }
+    private fun setStatus(t: String) { main.post { if (status.text.toString() != t) { status.text = t; settleSoon() } } }
     private fun settleSoon() { main.removeCallbacks(settle); main.postDelayed(settle, 100) }
     private fun rescan() { lastAnalyzed = null; forceFull = true; dirty = true }
     private fun clearArrows() {
@@ -614,7 +603,7 @@ class OverlayService : Service() {
             }
         }
         ovMask = mk; ovAny = moves.isNotEmpty(); ovRef = null
-        refDue = SystemClock.uptimeMillis() + 90
+        refDue = SystemClock.uptimeMillis() + 220
     }
 
     /**
@@ -642,11 +631,6 @@ class OverlayService : Service() {
         return any
     }
 
-    private fun updateMini() {
-        mini.text = status.text.toString().lines().first()
-        mini.visibility = if (panel.visibility == View.GONE && mini.text.isNotEmpty()) View.VISIBLE else View.GONE
-    }
-
     private fun showCalibration() {
         if (calib != null) return
         val init = manual ?: arrows.corners ?: floatArrayOf(
@@ -665,28 +649,30 @@ class OverlayService : Service() {
 
 
     // ---------- Capture & analisa ----------
-    private fun overlaps(lp: WindowManager.LayoutParams, v: View, c: FloatArray?): Boolean {
-        if (c == null) return true
+    /** Float tidak pernah disembunyikan; kalau menutupi papan, geser ke luar papan. */
+    private fun dock(v: View?, lp: WindowManager.LayoutParams) {
+        val c = corners ?: return
+        if (v == null || !boardOk || panelOpen || v.width == 0) return
+        val loc = IntArray(2); v.getLocationOnScreen(loc)
         val l = minOf(c[0], c[6]); val r = maxOf(c[2], c[4])
         val t = minOf(c[1], c[3]); val b = maxOf(c[5], c[7])
-        val top = lp.y + 120 // toleransi status bar
-        return lp.x < r && lp.x + v.width > l && lp.y < b && top + v.height > t
+        if (!(loc[0] < r && loc[0] + v.width > l && loc[1] < b && loc[1] + v.height > t)) return
+        val off = loc[1] - lp.y
+        val above = (t - v.height - dp(4)).toInt() - off
+        val below = (b + dp(4)).toInt() - off
+        val fitBelow = below + off + v.height <= curH()
+        lp.y = when {
+            above >= 0 && (loc[1] + v.height / 2 < (t + b) / 2 || !fitBelow) -> above
+            fitBelow -> below
+            else -> return
+        }
+        try { wm.updateViewLayout(v, lp) } catch (_: Exception) {}
     }
 
-    /** Ambil layar terbaru, sembunyikan sebentar overlay yang menutupi papan. */
+    private fun dockAll() { main.post { dock(root, bubbleParams); if (tapRoot != null) dock(tapRoot, tapParams) } }
+
+    /** Ambil layar terbaru. */
     private fun grab(): Bitmap? {
-        val c = manual ?: arrows.corners.takeIf { board != null }
-        val hideRoot = overlaps(bubbleParams, root, c)
-        val hideTap = tapRoot?.let { overlaps(tapParams, it, c) } ?: false
-        val hideArrows = hasArrows
-        if (hideRoot || hideTap || hideArrows) {
-            main.post {
-                if (hideArrows) arrows.alpha = 0f
-                if (hideRoot) root.alpha = 0f
-                if (hideTap) tapRoot?.alpha = 0f
-            }
-            Thread.sleep(50)
-        }
         var out: Bitmap? = null
         synchronized(frameLock) {
             held?.let { img ->
@@ -699,7 +685,6 @@ class OverlayService : Service() {
                 readSig = corners?.let { cc -> try { sigOf(img, cc) } catch (_: Exception) { null } }
             }
         }
-        main.post { arrows.alpha = 1f; root.alpha = 1f; tapRoot?.alpha = 1f; settleSoon() }
         return out
     }
 
@@ -709,18 +694,6 @@ class OverlayService : Service() {
     /** Ambil seluruh layar sebagai gambar abu-abu lewat inti Rust (tanpa Bitmap); null jika tidak tersedia. */
     private fun grabGray(): IntArray? {
         if (!Native.ok) return null
-        val c = arrows.corners.takeIf { board != null }
-        val hideRoot = overlaps(bubbleParams, root, c)
-        val hideTap = tapRoot?.let { overlaps(tapParams, it, c) } ?: false
-        val hideArrows = hasArrows
-        if (hideRoot || hideTap || hideArrows) {
-            main.post {
-                if (hideArrows) arrows.alpha = 0f
-                if (hideRoot) root.alpha = 0f
-                if (hideTap) tapRoot?.alpha = 0f
-            }
-            Thread.sleep(50)
-        }
         var out: IntArray? = null
         try {
             synchronized(frameLock) {
@@ -735,24 +708,11 @@ class OverlayService : Service() {
                 }
             }
         } catch (_: Throwable) { out = null }
-        main.post { arrows.alpha = 1f; root.alpha = 1f; tapRoot?.alpha = 1f; settleSoon() }
         return out
     }
 
     /** Ambil hanya area papan sebagai gambar abu-abu (jauh lebih cepat dari seluruh layar). */
     private fun grabRegion(b: Vision.Board): IntArray? {
-        val c = arrows.corners
-        val hideRoot = overlaps(bubbleParams, root, c)
-        val hideTap = tapRoot?.let { overlaps(tapParams, it, c) } ?: false
-        val hideArrows = hasArrows
-        if (hideRoot || hideTap || hideArrows) {
-            main.post {
-                if (hideArrows) arrows.alpha = 0f
-                if (hideRoot) root.alpha = 0f
-                if (hideTap) tapRoot?.alpha = 0f
-            }
-            Thread.sleep(45)
-        }
         var out: IntArray? = null
         try {
             synchronized(frameLock) {
@@ -786,7 +746,6 @@ class OverlayService : Service() {
                 out = g
             }
         } catch (_: Exception) { out = null }
-        main.post { arrows.alpha = 1f; root.alpha = 1f; tapRoot?.alpha = 1f; settleSoon() }
         return out
     }
 
@@ -809,7 +768,7 @@ class OverlayService : Service() {
                         if (dirty || now - lastScan > 250) { lastScan = now; changeAt = 0; process() }
                     } else if (boardChanged()) {
                         changeAt = now - 16; lastScan = now; process() // bidak bergerak: baca ulang & analisa seketika
-                    } else if (now - lastScan > (if (hasArrows) 5000 else 1200)) {
+                    } else if (!hasArrows && now - lastScan > 1200) {
                         lastScan = now; changeAt = 0; forceFull = true; process() // jaring pengaman (baca penuh)
                     }
                     // jalankan otomatis: ulangi ketukan kalau langkah belum terjadi
@@ -861,7 +820,7 @@ class OverlayService : Service() {
         }
         if (raw == null) {
             val ng = if (m == null) grabGray() else null
-            val bmpN: Bitmap? = if (ng != null) null else (grab() ?: run { setStatus("Gagal capture layar"); return null })
+            val bmpN: Bitmap? = if (ng != null) null else (grab() ?: return null)
             val gw = if (ng != null) gW else bmpN!!.width
             val gh = if (ng != null) gH else bmpN!!.height
             if (m != null) {
@@ -885,7 +844,7 @@ class OverlayService : Service() {
                     resetBase()
                 }
                 board = b
-                if (b == null) { setStatus("Papan tidak ketemu di layar"); return null }
+                if (b == null) return null
                 raw = vision.read(g, gw, gh, b)
                 val x1 = b.x + 8 * b.s; val y1 = b.y + 8 * b.s
                 val c = floatArrayOf(b.x, b.y, x1, b.y, x1, y1, b.x, y1)
@@ -908,7 +867,7 @@ class OverlayService : Service() {
         main.post { arrows.whiteBottom = whiteBottom }
         var grid = if (whiteBottom) rawGrid else Vision.rotate(rawGrid)
         val bad = Vision.problem(grid)
-        if (bad != null) { setStatus("Posisi belum terbaca: $bad"); forceFull = true; return null }
+        if (bad != null) { forceFull = true; return null }
         // perbaiki salah baca 1 petak memakai aturan langkah sah dari posisi sebelumnya
         val sn = Rules.snap(snapPrev, grid)
         if (sn !== grid && Vision.fen(sn) != Vision.fen(grid) && Vision.problem(sn) == null) {
@@ -981,19 +940,54 @@ class OverlayService : Service() {
         engine?.search(fen, ms)
     }
 
+    /** Baca petak yang tidak tertutup penanda; true kalau bidaknya masih sama (penanda dibiarkan). */
+    private fun samePosition(): Boolean {
+        val b0 = board ?: return false
+        val prev = baseRaw ?: return false
+        val base = baseSig ?: return false
+        if (manual != null) return false
+        val t = trig; val ov = ovMask
+        // petak di bawah penanda berubah = ada bidak yang benar-benar bergerak
+        if ((0 until 64).any { t[it] && ov[it] }) return false
+        val gr = grabRegion(b0) ?: return false
+        val bb = Vision.Board(b0.x - regX, b0.y - regY, b0.s)
+        if (!Vision.present(gr, regW, regH, bb)) return false
+        val cur = sigFromGray(gr, regW, regH, regX, regY, quadOf(b0))
+        val mask = BooleanArray(64)
+        for (sq in 0 until 64) {
+            if (ov[sq] || base[sq * 9] == POISON) continue
+            var d = 0
+            for (j in 0 until 9) d += abs(cur[sq * 9 + j] - base[sq * 9 + j])
+            mask[sq] = d >= 20
+        }
+        val raw = vision.readMasked(gr, regW, regH, bb, mask, prev)
+        if (!(0 until 8).all { raw[it].contentEquals(prev[it]) }) return false
+        // hanya sorotan/animasi: jadikan acuan baru supaya tidak memicu lagi
+        for (sq in 0 until 64) if (mask[sq]) System.arraycopy(cur, sq * 9, base, sq * 9, 9)
+        return true
+    }
+
     private fun process() {
+        val forced = dirty
         dirty = false
+        var restore = false
+        if (hasArrows) {
+            if (!forced && samePosition()) return
+            restore = !forced
+            clearArrows()
+            Thread.sleep(120) // tunggu frame tanpa penanda
+        }
         val g = readBoard()
         if (g == null) { boardOk = false; clearArrows(); lastStable = null; lastAnalyzed = null; forceFull = true; return }
         boardOk = true
+        dockAll()
         var key = Vision.fen(g)
         if (key == lastAnalyzed) {
             lastStable = key
-            if (hasArrows) {
-                // pemicu palsu: petak yang memicu ternyata tertutup hint, pelajari supaya tidak memicu lagi
-                val mk = ovMask.clone(); val t = trig
-                for (i in 0 until 64) if (t[i]) mk[i] = true
-                ovMask = mk; ovAny = true; ovRef = null; refDue = SystemClock.uptimeMillis() + 90
+            if (restore && lastItems.isNotEmpty()) {
+                // ternyata posisi sama: tampilkan lagi penanda sebelumnya
+                markOverlay(lastMoves); hasArrows = true
+                main.post { arrows.setHints(lastItems) }
             }
             return
         }
@@ -1007,6 +1001,7 @@ class OverlayService : Service() {
             val cur = boardSig()
             if (rs != null && cur != null && sigDiff(rs, cur) == 0) break
             val g2 = readBoard()
+            if (hasArrows) break
             if (g2 == null) { boardOk = false; lastStable = null; lastAnalyzed = null; forceFull = true; return }
             tries++
             val k2 = Vision.fen(g2)
@@ -1017,14 +1012,14 @@ class OverlayService : Service() {
 
     /** Dipanggil saat float ⚡ ditekan: satu kali analisa. */
     private fun analyzeOnce() {
-        tapIcon?.text = "⏳"; tapLabel?.text = " ... "; tapLabel?.visibility = View.VISIBLE
+        tapIcon?.text = "⏳"
         bg.post {
             try {
                 clearArrows()
-                Thread.sleep(80)
+                Thread.sleep(150)
                 val g = readBoard()
                 if (g == null) {
-                    main.post { tapIcon?.text = "⚡"; tapLabel?.text = " Papan belum terbaca " }
+                    main.post { tapIcon?.text = "⚡" }
                     return@post
                 }
                 oneShot = true
@@ -1140,11 +1135,11 @@ class OverlayService : Service() {
         hasArrows = true
         lastShow = SystemClock.uptimeMillis()
         settleSoon()
-        arrows.setHints(listOf(HintItem(mv, 0, HintStyle.winPct(cp))))
+        lastMoves = listOf(mv); lastItems = listOf(HintItem(mv, 0, HintStyle.winPct(cp)))
+        arrows.setHints(lastItems)
         val ev = cp * (if (turn == 'w') 1 else -1)
         val evs = if (abs(cp) >= 9000) "Mat" else String.format("%+.2f", ev / 100.0)
         setStatus("FAST ${speedName()} · Eval $evs (d$depth)\ngiliran ${if (turn == 'w') "Putih" else "Hitam"}: $mv")
-        tapLabel?.let { it.text = " ★ $mv  $evs "; it.visibility = View.VISIBLE }
     }
 
     private fun showLines(lines: List<Line>) {
@@ -1156,15 +1151,16 @@ class OverlayService : Service() {
         hasArrows = true
         lastShow = SystemClock.uptimeMillis()
         settleSoon()
-        arrows.setHints(lines.map { l ->
+        lastMoves = lines.map { it.move }
+        lastItems = lines.map { l ->
             val d = best.cp - l.cp
             HintItem(l.move, if (d > 120) 2 else (l.pv - 1).coerceIn(0, 2), HintStyle.winPct(l.cp))
-        })
+        }
+        arrows.setHints(lastItems)
         val ev = best.cp * (if (turn == 'w') 1 else -1)
         val evs = if (abs(best.cp) >= 9000) "Mat" else String.format("%+.2f", ev / 100.0)
         setStatus("Eval $evs (d${best.depth}) giliran ${if (turn == 'w') "Putih" else "Hitam"}\n" +
             lines.joinToString("\n") { "${it.pv}. ${it.move}" })
-        tapLabel?.let { it.text = " ★ ${best.move}  $evs "; it.visibility = View.VISIBLE }
     }
 
     override fun onDestroy() {
