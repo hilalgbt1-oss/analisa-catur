@@ -304,6 +304,29 @@ class OverlayService : Service() {
         layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(6) }
     }
 
+    /** Tinggi layar saat ini (ikut orientasi), bukan ukuran saat app dimulai. */
+    private fun curH(): Int {
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
+        return dm.heightPixels
+    }
+
+    /** Sisa ruang layar di bawah bubble, supaya menu selalu muat dan bisa digeser. */
+    private fun panelMaxHeight(): Int {
+        val avail = curH() - bubbleParams.y - dp(58) - dp(24)
+        return avail.coerceIn(dp(180), dp(560))
+    }
+
+    /** Naikkan bubble kalau menu tidak muat (mis. layar landscape). */
+    private fun fitPanel() {
+        val maxY = (curH() - dp(58) - dp(24) - dp(240)).coerceAtLeast(0)
+        if (bubbleParams.y > maxY) {
+            bubbleParams.y = maxY
+            try { wm.updateViewLayout(root, bubbleParams) } catch (_: Exception) {}
+        }
+        panelScroll.requestLayout()
+    }
+
     private fun showPage(i: Int) {
         pageMain.visibility = if (i == 0) View.VISIBLE else View.GONE
         pageTheme.visibility = if (i == 1) View.VISIBLE else View.GONE
@@ -487,7 +510,7 @@ class OverlayService : Service() {
 
         pageGd = buildGdPage()
         val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(pageMain); addView(pageTheme); addView(pageGd) }
-        panelScroll = MaxHeightScroll(this, minOf(dp(560), (sh * 0.72f).toInt())).apply {
+        panelScroll = MaxHeightScroll(this) { panelMaxHeight() }.apply {
             isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(holder)
         }
         panel.addView(panelScroll)
@@ -505,7 +528,7 @@ class OverlayService : Service() {
         makeDraggable(bubble, root, bubbleParams, {
             panel.visibility = if (panel.visibility == View.GONE) View.VISIBLE else View.GONE
             panelOpen = panel.visibility == View.VISIBLE
-            if (panelOpen) showPage(0)
+            if (panelOpen) { fitPanel(); showPage(0) }
             dirty = true
             updateMini()
         }, { stopSelf() })

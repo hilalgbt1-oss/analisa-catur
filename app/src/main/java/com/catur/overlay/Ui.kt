@@ -337,9 +337,9 @@ class HintPreview(ctx: Context) : View(ctx) {
 }
 
 /** ScrollView dengan tinggi maksimum supaya menu tidak keluar layar. */
-class MaxHeightScroll(ctx: Context, private val maxH: Int) : ScrollView(ctx) {
+class MaxHeightScroll(ctx: Context, private val maxH: () -> Int) : ScrollView(ctx) {
     override fun onMeasure(w: Int, h: Int) {
-        super.onMeasure(w, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST))
+        super.onMeasure(w, MeasureSpec.makeMeasureSpec(maxH(), MeasureSpec.AT_MOST))
     }
 }
 
