@@ -22,8 +22,8 @@ import android.widget.Toast
 import java.io.FileOutputStream
 
 /** Kotak pilihan ikon float. */
-private class IconTile(ctx: android.content.Context, val id: Int) : FrameLayout(ctx) {
-    private val icon = FloatIconView(ctx, id)
+private class IconTile(ctx: android.content.Context, val iconId: Int) : FrameLayout(ctx) {
+    private val icon = FloatIconView(ctx, iconId)
     var sel = false
         set(v) { field = v; refresh() }
 
@@ -269,7 +269,7 @@ class MainActivity : Activity() {
 
     private fun selectIcon(id: Int) {
         Prefs.putInt(this, FloatIcons.K_ICON, id)
-        tiles.forEach { it.sel = (it.id == id) }
+        tiles.forEach { it.sel = (it.iconId == id) }
     }
 
     private fun buildEngine(col: LinearLayout) {
