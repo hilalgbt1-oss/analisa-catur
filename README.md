@@ -23,3 +23,6 @@ Kalau deteksi meleset: **📐 Atur manual**. Kalau warna/giliran salah: tombol *
 
 ## Tampilan float
 Menu float punya halaman **Tampilan float** (ikon palet): pilih warna hint — Auto (hijau/kuning/merah menurut kualitas), Hijau, Kuning, Biru, Pink, Ungu, Oranye, atau Rainbow. Pilihan tersimpan.
+
+## Bot Geometry Dash
+Menu > **Bot Geometry Dash**: nyalakan bot, buka level Geometry Dash (mode kotak/cube), bot mengetuk layar sendiri saat ada rintangan gelap di depan pemain. Sesuaikan posisi pemain, garis tanah, jarak antisipasi, kepekaan, dan jeda lompat lewat slider (ada tampilan zona deteksi untuk kalibrasi). Bot hanya bereaksi saat Geometry Dash terbuka. Butuh layanan Aksesibilitas aktif.

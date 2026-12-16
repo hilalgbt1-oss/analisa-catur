@@ -11,6 +11,8 @@ import android.view.accessibility.AccessibilityEvent
 class MoveService : AccessibilityService() {
     companion object {
         @Volatile var instance: MoveService? = null
+        /** Paket aplikasi yang terakhir tampil di depan (dipakai bot Geometry Dash). */
+        @Volatile var pkg: String? = null
         fun enabled() = instance != null
 
         /** Ketuk titik-titik berurutan (mis. petak asal lalu petak tujuan). gaps[i] = jeda setelah ketukan ke-i. */
@@ -23,7 +25,12 @@ class MoveService : AccessibilityService() {
     override fun onServiceConnected() { instance = this }
     override fun onUnbind(intent: Intent?): Boolean { instance = null; return super.onUnbind(intent) }
     override fun onDestroy() { instance = null; super.onDestroy() }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val p = event.packageName?.toString() ?: return
+            if (p != packageName && p != "com.android.systemui" && !p.contains("inputmethod")) pkg = p
+        }
+    }
     override fun onInterrupt() {}
 
     private fun doTaps(pts: List<PointF>, gaps: List<Long>): Boolean {

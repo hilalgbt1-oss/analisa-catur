@@ -8,6 +8,8 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
+import android.content.res.ColorStateList
 import android.widget.TextView
 
 /** Pilihan warna hint (kotak / panah). */
@@ -133,7 +135,7 @@ class IconView(ctx: Context, var kind: Int, var tint: Int = Color.WHITE) : View(
         const val PLAY = 0; const val STOP = 1; const val TAP = 2; const val ROBOT = 3; const val SPEED = 4
         const val CHIP = 5; const val FLIP = 6; const val TURN = 7; const val REFRESH = 8; const val TARGET = 9
         const val ACCESS = 10; const val CLOSE = 11; const val PALETTE = 12; const val BACK = 13; const val BOLT = 14
-        const val ARROWS = 15
+        const val ARROWS = 15; const val CUBE = 16
     }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private val path = Path()
@@ -173,6 +175,11 @@ class IconView(ctx: Context, var kind: Int, var tint: Int = Color.WHITE) : View(
                 val cols = intArrayOf(Color.rgb(255, 80, 80), Color.rgb(255, 210, 0), Color.rgb(0, 220, 110), Color.rgb(50, 160, 255))
                 rectArcFill(c, 2.5f, 2.5f, 21.5f, 21.5f, cols)
                 p.color = Color.argb(255, 20, 28, 40); c.drawCircle(12f, 12f, 4f, p)
+            }
+            CUBE -> {
+                c.drawRoundRect(3f, 10f, 13f, 20f, 2f, 2f, p)
+                path.moveTo(15f, 20f); path.lineTo(18.5f, 12f); path.lineTo(22f, 20f); path.close(); c.drawPath(path, p)
+                p.style = Paint.Style.FILL; c.drawRect(6.5f, 13.5f, 9.5f, 16.5f, p)
             }
             ARROWS -> { path.moveTo(5f, 19f); path.lineTo(18f, 6f); path.moveTo(10f, 6f); path.lineTo(18f, 6f); path.lineTo(18f, 14f); c.drawPath(path, p) }
         }
@@ -334,4 +341,37 @@ class MaxHeightScroll(ctx: Context, private val maxH: Int) : ScrollView(ctx) {
     override fun onMeasure(w: Int, h: Int) {
         super.onMeasure(w, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST))
     }
+}
+
+/** Baris slider: judul + nilai + SeekBar berwarna emas. */
+class SliderRow(ctx: Context, title: String, private val min: Int, max: Int, init: Int,
+                private val fmt: (Int) -> String, private val onChange: (Int) -> Unit) : LinearLayout(ctx) {
+    private val valueTv = TextView(ctx)
+    private val bar = SeekBar(ctx)
+
+    init {
+        orientation = VERTICAL
+        val d = resources.displayMetrics.density
+        setPadding(0, (6 * d).toInt(), 0, (2 * d).toInt())
+        val top = LinearLayout(ctx).apply { orientation = HORIZONTAL }
+        top.addView(TextView(ctx).apply { text = title; setTextColor(Color.rgb(200, 214, 232)); textSize = 12f }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        valueTv.setTextColor(Color.rgb(255, 206, 84)); valueTv.textSize = 12f; valueTv.typeface = Typeface.DEFAULT_BOLD
+        valueTv.text = fmt(init)
+        top.addView(valueTv)
+        addView(top)
+        bar.max = max - min; bar.progress = init - min
+        bar.progressTintList = ColorStateList.valueOf(Color.rgb(255, 196, 60))
+        bar.thumbTintList = ColorStateList.valueOf(Color.rgb(255, 214, 102))
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
+                valueTv.text = fmt(v + min)
+                if (fromUser) onChange(v + min)
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    fun set(v: Int) { bar.progress = v - min; valueTv.text = fmt(v) }
 }
