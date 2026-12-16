@@ -2,7 +2,7 @@ package com.catur.overlay;
 
 import java.nio.ByteBuffer;
 
-/** Jembatan ke inti Rust (libcaturfast.so): vision, aturan catur, piksel, bot GD. */
+/** Jembatan ke inti Rust (libcaturfast.so): vision, aturan catur, piksel, penanda, latar liquid. */
 public final class Native {
     /** Library berhasil dimuat. */
     public static volatile boolean ok = false;
@@ -27,8 +27,12 @@ public final class Native {
     public static native char[] nRead(int[] gray, int w, int h, float x, float y, float s, boolean[] mask, char[] prev);
     /** Isi out dengan kecerahan area (x0,y0,w,h) dari buffer RGBA langsung. */
     public static native boolean nGray(ByteBuffer buf, int rowStride, int pixelStride, int imgW, int imgH, int x0, int y0, int w, int h, int[] out);
-    /** Rasio piksel gelap di zona bot GD (x10000), -1 bila gagal. */
-    public static native int nGdRatio(ByteBuffer buf, int rowStride, int pixelStride, int w, int h, int x0, int x1, int y0, int y1, int by0, int by1);
+
+    // ---- gambar (semua dirender di Rust, keluaran ARGB lurus) ----
+    /** cfg = [bentuk, skala%, opacity%, modeWarna, c0, c1, c2, tampilPersen, persenIkutWarna, warnaPersen]; mv = per hint {x1,y1,x2,y2,persen,peringkat}. */
+    public static native boolean nRenderHints(int[] out, int size, int[] cfg, float[] mv);
+    /** Latar liquid beranimasi; t = detik. */
+    public static native boolean nLiquid(int[] out, int w, int h, float t);
 
     // ---- aturan catur (papan = String 64 karakter, baris demi baris, huruf besar = putih, '.' = kosong) ----
     public static native boolean nWhiteAtBottom(String g);

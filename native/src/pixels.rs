@@ -31,43 +31,4 @@ pub fn gray_region(buf: &[u8], rs: usize, ps: usize, img_w: usize, img_h: usize,
     true
 }
 
-/// Rasio piksel gelap di zona (x0..x1, y0..y1) terhadap latar (median kecerahan baris by0..by1). Hasil x10000; -1 bila gagal.
-pub fn gd_ratio(buf: &[u8], rs: usize, ps: usize, w: usize, h: usize, x0: usize, x1: usize, y0: usize, y1: usize, by0: usize, by1: usize) -> i32 {
-    if ps < 3 || x1 <= x0 || y1 <= y0 || x1 > w || y1 > h || by1 > h || by1 <= by0 {
-        return -1;
-    }
-    let max_y = y1.max(by1);
-    if (max_y - 1) * rs + (x1 - 1) * ps + 2 >= buf.len() {
-        return -1;
-    }
-    let mut samples: Vec<i32> = Vec::with_capacity(4096);
-    let mut y = by0;
-    while y < by1 && samples.len() < 4096 {
-        let mut x = x0;
-        while x < x1 && samples.len() < 4096 {
-            let i = y * rs + x * ps;
-            samples.push(luma(&buf[i..i + 3]));
-            x += 1;
-        }
-        y += 2;
-    }
-    samples.sort_unstable();
-    let base = if samples.is_empty() { 128 } else { samples[samples.len() / 2] };
-    let thr = base as f32 * 0.45;
-    let mut dark = 0i64;
-    let mut tot = 0i64;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let i = y * rs + x * ps;
-            let l = luma(&buf[i..i + 3]);
-            if (l as f32) < thr && l < 100 {
-                dark += 1;
-            }
-            tot += 1;
-        }
-    }
-    if tot == 0 {
-        return 0;
-    }
-    (dark * 10000 / tot) as i32
-}
+

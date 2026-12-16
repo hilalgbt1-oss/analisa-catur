@@ -12,44 +12,9 @@ import android.widget.SeekBar
 import android.content.res.ColorStateList
 import android.widget.TextView
 
-/** Pilihan warna hint (kotak / panah). */
-object Hint {
-    val names = listOf("Auto", "Hijau", "Kuning", "Biru", "Pink", "Ungu", "Oranye", "Rainbow")
-    const val AUTO = 0
-    const val RAINBOW = 7
-    private val solid = intArrayOf(
-        0, Color.rgb(0, 230, 100), Color.rgb(255, 220, 0), Color.rgb(40, 160, 255),
-        Color.rgb(255, 80, 170), Color.rgb(170, 100, 255), Color.rgb(255, 140, 20), 0
-    )
-    private val rainbow = intArrayOf(
-        Color.rgb(255, 60, 60), Color.rgb(255, 150, 20), Color.rgb(255, 230, 0), Color.rgb(0, 220, 100),
-        Color.rgb(0, 200, 255), Color.rgb(60, 110, 255), Color.rgb(190, 80, 255)
-    )
-
-    /** Warna polos. Auto = hijau / kuning / merah menurut kualitas langkah. */
-    fun color(mode: Int, q: Int): Int = when {
-        mode == AUTO || mode == RAINBOW -> when (q) {
-            0 -> Color.rgb(0, 230, 100)
-            1 -> Color.rgb(255, 220, 0)
-            else -> Color.rgb(255, 40, 70)
-        }
-        else -> solid[mode.coerceIn(0, solid.size - 1)]
-    }
-
-    /** Swatch untuk menu (rainbow dan auto digambar khusus). */
-    fun swatchColor(mode: Int): Int = solid[mode.coerceIn(0, solid.size - 1)]
-
-    /** Gradasi pelangi statis (tidak beranimasi supaya deteksi pergerakan papan tidak terganggu). */
-    fun shader(mode: Int, x0: Float, y0: Float, x1: Float, y1: Float): Shader? =
-        if (mode == RAINBOW) LinearGradient(x0, y0, x1, y1, rainbow, null, Shader.TileMode.CLAMP) else null
-
-    fun rainbowShaderRect(x: Float, y: Float, w: Float, h: Float): Shader =
-        LinearGradient(x, y, x + w, y + h, rainbow, null, Shader.TileMode.CLAMP)
-}
-
 /** Kuda catur gambar sendiri (vektor), tanpa emoji. */
 object KnightArt {
-    private val body = Path().apply {
+    internal val body = Path().apply {
         moveTo(25f, 80f)
         cubicTo(26f, 68f, 30f, 60f, 37f, 53f)
         cubicTo(31f, 55f, 26f, 57f, 20f, 56f)
@@ -103,29 +68,6 @@ object KnightArt {
             c.drawRoundRect(rect, 4f, 4f, p)
         }
         c.restore()
-    }
-}
-
-/** Bubble float: lingkaran gelap bercincin emas dengan kuda di tengah. */
-class KnightView(ctx: Context) : View(ctx) {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    override fun onDraw(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat()
-        val r = minOf(w, h) / 2f
-        val cx = w / 2f; val cy = h / 2f
-        // bayangan lembut
-        p.style = Paint.Style.FILL
-        p.shader = RadialGradient(cx, cy, r, intArrayOf(Color.argb(90, 0, 0, 0), Color.TRANSPARENT), floatArrayOf(0.8f, 1f), Shader.TileMode.CLAMP)
-        c.drawCircle(cx, cy, r, p)
-        val rr = r * 0.9f
-        p.shader = RadialGradient(cx, cy - rr * 0.3f, rr * 1.2f, intArrayOf(Color.rgb(58, 76, 98), Color.rgb(16, 22, 32)), null, Shader.TileMode.CLAMP)
-        c.drawCircle(cx, cy, rr, p)
-        p.shader = SweepGradient(cx, cy, intArrayOf(Color.rgb(255, 214, 102), Color.rgb(200, 130, 30), Color.rgb(255, 235, 160), Color.rgb(200, 130, 30), Color.rgb(255, 214, 102)), null)
-        p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.09f
-        c.drawCircle(cx, cy, rr - p.strokeWidth / 2f, p)
-        p.shader = null
-        val s = rr * 1.45f
-        KnightArt.draw(c, cx - s / 2f, cy - s / 2f - rr * 0.02f, s)
     }
 }
 
@@ -239,101 +181,6 @@ class MenuButton(ctx: Context, iconKind: Int, label: String, private val compact
     fun setCenter() { gravity = Gravity.CENTER }
 
     fun setKind(k: Int) { icon.kind = k; icon.invalidate() }
-}
-
-/** Lingkaran warna untuk memilih warna hint. */
-class Swatch(ctx: Context, private val mode: Int) : View(ctx) {
-    var selectedMode = false
-        set(v) { field = v; invalidate() }
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    override fun onDraw(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat()
-        val cx = w / 2f; val cy = h / 2f
-        val r = minOf(w, h) / 2f - 3f * resources.displayMetrics.density
-        p.style = Paint.Style.FILL; p.shader = null
-        when (mode) {
-            Hint.RAINBOW -> { p.shader = Hint.rainbowShaderRect(cx - r, cy - r, 2 * r, 2 * r); c.drawCircle(cx, cy, r, p); p.shader = null }
-            Hint.AUTO -> {
-                val rect = RectF(cx - r, cy - r, cx + r, cy + r)
-                p.color = Color.rgb(0, 230, 100); c.drawArc(rect, 90f, 120f, true, p)
-                p.color = Color.rgb(255, 220, 0); c.drawArc(rect, 210f, 120f, true, p)
-                p.color = Color.rgb(255, 40, 70); c.drawArc(rect, 330f, 120f, true, p)
-            }
-            else -> { p.color = Hint.swatchColor(mode); c.drawCircle(cx, cy, r, p) }
-        }
-        p.style = Paint.Style.STROKE; p.strokeWidth = 1.5f * resources.displayMetrics.density; p.color = Color.argb(120, 0, 0, 0)
-        c.drawCircle(cx, cy, r, p)
-        if (selectedMode) {
-            p.strokeWidth = 2.5f * resources.displayMetrics.density; p.color = Color.WHITE
-            c.drawCircle(cx, cy, r + 2f * resources.displayMetrics.density, p)
-            // centang
-            p.strokeCap = Paint.Cap.ROUND; p.strokeWidth = 2.6f * resources.displayMetrics.density; p.color = Color.argb(230, 0, 0, 0)
-            val k = r * 0.45f
-            c.drawLine(cx - k, cy, cx - k * 0.3f, cy + k * 0.7f, p)
-            c.drawLine(cx - k * 0.3f, cy + k * 0.7f, cx + k, cy - k * 0.6f, p)
-        }
-    }
-}
-
-/** Pratinjau kecil: papan mini dengan kotak langkah dan panah memakai warna hint terpilih. */
-class HintPreview(ctx: Context) : View(ctx) {
-    var mode = 0
-        set(v) { field = v; invalidate() }
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val path = Path()
-
-    override fun onDraw(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat()
-        val n = 8
-        val s = w / n
-        val rows = (h / s).toInt().coerceAtLeast(1)
-        p.style = Paint.Style.FILL; p.shader = null
-        for (r in 0 until rows) for (f in 0 until n) {
-            p.color = if ((r + f) % 2 == 0) Color.rgb(238, 238, 210) else Color.rgb(118, 150, 86)
-            c.drawRect(f * s, r * s, (f + 1) * s, (r + 1) * s, p)
-        }
-        // kotak langkah (mode FAST)
-        val bx = s * 1; val by = s * 0
-        drawBox(c, bx, by, s, 0)
-        drawBox(c, s * 4, s * (rows - 1), s, 0)
-        // panah
-        val a0x = bx + s / 2; val a0y = by + s / 2
-        val a1x = s * 4 + s / 2; val a1y = s * (rows - 1) + s / 2
-        drawArrow(c, a0x, a0y, a1x, a1y, s, 0)
-        // panah kedua lebih kecil
-        drawArrow(c, s * 6.5f, s * 0.5f, s * 6.5f, s * (rows - 1) + s / 2, s, 1)
-    }
-
-    private fun drawBox(c: Canvas, x: Float, y: Float, s: Float, q: Int) {
-        val i = s * 0.07f
-        p.style = Paint.Style.STROKE; p.strokeWidth = s * 0.09f
-        applyPaint(x, y, x + s, y + s, q)
-        c.drawRect(x + i, y + i, x + s - i, y + s - i, p)
-        p.shader = null
-    }
-
-    private fun applyPaint(x0: Float, y0: Float, x1: Float, y1: Float, q: Int) {
-        val sh = Hint.shader(mode, x0, y0, x1, y1)
-        if (sh != null) { p.shader = sh; p.color = Color.WHITE } else { p.shader = null; p.color = Hint.color(mode, q) }
-        p.alpha = if (mode != Hint.AUTO && q > 0) 170 else 255
-    }
-
-    private fun drawArrow(c: Canvas, ax: Float, ay: Float, bx: Float, by: Float, sq: Float, q: Int) {
-        val dx = bx - ax; val dy = by - ay
-        val len = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
-        if (len < 1f) return
-        val ux = dx / len; val uy = dy / len
-        val hl = sq * 0.5f
-        val ex = bx - ux * hl; val ey = by - uy * hl
-        p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND; p.strokeWidth = sq * 0.2f
-        applyPaint(ax, ay, bx, by, q)
-        c.drawLine(ax, ay, ex, ey, p)
-        path.reset(); path.moveTo(bx, by); path.lineTo(ex - uy * sq * 0.3f, ey + ux * sq * 0.3f); path.lineTo(ex + uy * sq * 0.3f, ey - ux * sq * 0.3f); path.close()
-        p.style = Paint.Style.FILL
-        c.drawPath(path, p)
-        p.shader = null
-    }
 }
 
 /** ScrollView dengan tinggi maksimum supaya menu tidak keluar layar. */

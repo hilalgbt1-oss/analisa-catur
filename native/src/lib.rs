@@ -1,6 +1,8 @@
-//! Catur Float — inti cepat dalam Rust (JNI): vision papan/bidak, konversi piksel, bot Geometry Dash.
+//! Catur Float — inti cepat dalam Rust (JNI): vision papan/bidak, konversi piksel, penggambar penanda.
 
 pub mod chess;
+pub mod hints;
+pub mod liquid;
 pub mod pixels;
 pub mod vision;
 
@@ -118,20 +120,64 @@ pub extern "system" fn Java_com_catur_overlay_Native_nGray(
     matches!(res, Ok(Some(true))) as jboolean
 }
 
+
+
+// ---------- Penanda langkah & latar liquid ----------
+
+/// cfg = [bentuk, skala%, opacity%, modeWarna, c0, c1, c2, tampilPersen, persenIkutWarna, warnaPersen]
+/// mv = per hint 6 float: x1, y1, x2, y2 (koordinat papan 0..8), persen (<0 tanpa label), peringkat.
 #[no_mangle]
-pub extern "system" fn Java_com_catur_overlay_Native_nGdRatio(
-    mut env: JNIEnv, _c: JClass, buf: JByteBuffer, rs: jint, ps: jint, w: jint, h: jint, x0: jint, x1: jint, y0: jint, y1: jint, by0: jint, by1: jint,
-) -> jint {
-    let Some(b) = dbuf(&mut env, &buf) else { return -1 };
-    if rs <= 0 || ps <= 0 || w <= 0 || h <= 0 || x0 < 0 || y0 < 0 || by0 < 0 {
-        return -1;
+pub extern "system" fn Java_com_catur_overlay_Native_nRenderHints(
+    mut env: JNIEnv, _c: JClass, out: JIntArray, size: jint, cfg: JIntArray, mv: jni::objects::JFloatArray,
+) -> jboolean {
+    if size < 8 {
+        return 0;
     }
-    catch_unwind(AssertUnwindSafe(|| {
-        pixels::gd_ratio(b, rs as usize, ps as usize, w as usize, h as usize, x0 as usize, x1 as usize, y0 as usize, y1 as usize, by0 as usize, by1 as usize)
-    }))
-    .unwrap_or(-1)
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let mut c = [0i32; 10];
+        env.get_int_array_region(&cfg, 0, &mut c).ok()?;
+        let n = env.get_array_length(&mv).ok()? as usize / 6;
+        let mut f = vec![0f32; n * 6];
+        env.get_float_array_region(&mv, 0, &mut f).ok()?;
+        let p = hints::Params {
+            shape: c[0],
+            scale: (c[1] as f32 / 100.0).clamp(0.3, 2.0),
+            opacity: (c[2] as f32 / 100.0).clamp(0.0, 1.0),
+            color_mode: c[3],
+            colors: [c[4] as u32, c[5] as u32, c[6] as u32],
+            show_pct: c[7] != 0,
+            pct_follow: c[8] != 0,
+            pct_color: c[9] as u32,
+        };
+        let hs: Vec<hints::Hint> = f
+            .chunks_exact(6)
+            .map(|k| hints::Hint { x1: k[0], y1: k[1], x2: k[2], y2: k[3], pct: k[4] as i32, rank: (k[5] as usize).min(2) })
+            .collect();
+        let sz = size as usize;
+        let mut buf = vec![0u32; sz * sz];
+        hints::render(&mut buf, sz, &p, &hs);
+        let as_i: Vec<i32> = buf.iter().map(|&v| v as i32).collect();
+        env.set_int_array_region(&out, 0, &as_i).ok()?;
+        Some(())
+    }));
+    matches!(res, Ok(Some(()))) as jboolean
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_catur_overlay_Native_nLiquid(mut env: JNIEnv, _c: JClass, out: JIntArray, w: jint, h: jint, t: f32) -> jboolean {
+    if w <= 0 || h <= 0 {
+        return 0;
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let (w, h) = (w as usize, h as usize);
+        let mut buf = vec![0u32; w * h];
+        liquid::render(&mut buf, w, h, t);
+        let as_i: Vec<i32> = buf.iter().map(|&v| v as i32).collect();
+        env.set_int_array_region(&out, 0, &as_i).ok()?;
+        Some(())
+    }));
+    matches!(res, Ok(Some(()))) as jboolean
+}
 
 // ---------- Aturan catur (papan = String 64 karakter, baris demi baris, huruf besar = putih) ----------
 

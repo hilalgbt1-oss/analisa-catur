@@ -70,30 +70,6 @@ fn parity_with_java() {
 }
 
 #[test]
-fn gd_ratio_basic() {
-    use caturfast::pixels::gd_ratio;
-    // 20x20 RGBA: latar terang (200), kotak gelap (10) di x 8..12, y 10..18
-    let (w, h, ps) = (20usize, 20usize, 4usize);
-    let rs = w * ps;
-    let mut buf = vec![255u8; rs * h];
-    for y in 0..h {
-        for x in 0..w {
-            let v = if (8..12).contains(&x) && (10..18).contains(&y) { 10 } else { 200 };
-            let i = y * rs + x * ps;
-            buf[i] = v; buf[i + 1] = v; buf[i + 2] = v;
-        }
-    }
-    // zona penuh di atas kotak gelap
-    let r = gd_ratio(&buf, rs, ps, w, h, 8, 12, 10, 18, 0, 8);
-    assert_eq!(r, 10000);
-    // zona tanpa rintangan
-    let r = gd_ratio(&buf, rs, ps, w, h, 0, 4, 10, 18, 0, 8);
-    assert_eq!(r, 0);
-    // di luar batas
-    assert_eq!(gd_ratio(&buf, rs, ps, w, h, 0, 40, 10, 18, 0, 8), -1);
-}
-
-#[test]
 fn gray_region_matches_formula() {
     use caturfast::pixels::gray_region;
     let (w, h, ps) = (6usize, 4usize, 4usize);

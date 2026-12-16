@@ -2,6 +2,7 @@ package com.catur.overlay
 
 import android.app.*
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.graphics.*
@@ -20,6 +21,30 @@ import android.widget.*
 import kotlin.math.abs
 
 class OverlayService : Service() {
+    companion object {
+        /** Layanan sedang berjalan (dibaca layar pengaturan). */
+        @Volatile var running = false
+    }
+
+    @Volatile private var style: StyleCfg = HintStyle.defaults()
+    private var bubbleView: FloatIconView? = null
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        main.post {
+            if (key == null || key.startsWith("hs_")) {
+                style = HintStyle.load(this)
+                arrows.style = style
+                // gaya penanda berubah di bawah overlay: jangan dianggap bidak bergerak
+                ovRef = null; refDue = SystemClock.uptimeMillis() + 90
+            }
+            if (key == null || key.startsWith("fi")) {
+                bubbleView?.let { v ->
+                    val fs = dp(FloatIcons.sizeDp(this))
+                    v.layoutParams = LinearLayout.LayoutParams(fs, fs)
+                    v.reload(); v.requestLayout()
+                }
+            }
+        }
+    }
     private lateinit var wm: WindowManager
     private val main = Handler(Looper.getMainLooper())
     private lateinit var bgThread: HandlerThread
@@ -50,29 +75,9 @@ class OverlayService : Service() {
     private val speedBtns = ArrayList<MenuButton>()
     private val speedLabels = listOf("0.1 dtk", "0.3 dtk", "1 dtk", "3 dtk", "Deep 8s")
     private lateinit var pageMain: LinearLayout
-    private lateinit var pageTheme: LinearLayout
     private lateinit var panelScroll: MaxHeightScroll
-    private val swatches = ArrayList<Swatch>()
-    private var preview: HintPreview? = null
-    private var hintNameTv: TextView? = null
-    @Volatile private var hintMode = 0
 
-    // ---- Bot Geometry Dash ----
-    private val gdp = GdParams()
-    private val gd = GdBot(gdp)
-    @Volatile private var gdOn = false
-    private var gdReader: ImageReader? = null
-    private var gdThread: HandlerThread? = null
-    private var gdHandler: Handler? = null
-    private var gdW = 0
-    private var gdH = 0
     private var dpi = 0
-    private var gdPrevAnalyzing = true
-    private var zoneView: GdZoneView? = null
-    private lateinit var pageGd: LinearLayout
-    private var gdToggleBtn: MenuButton? = null
-    private var gdZoneBtn: MenuButton? = null
-    private var gdStatusTv: TextView? = null
     private var startBtn: MenuButton? = null
 
     @Volatile private var analyzing = true
@@ -160,7 +165,6 @@ class OverlayService : Service() {
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
         sw = dm.widthPixels; sh = dm.heightPixels; dpi = dm.densityDpi
-        gdp.load(this)
 
         val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         @Suppress("DEPRECATION") val data = intent.getParcelableExtra<Intent>("data")!!
@@ -189,7 +193,6 @@ class OverlayService : Service() {
         orientMode = Prefs.getInt(this, "orient", 0).coerceIn(0, 2)
         speedIdx = Prefs.getInt(this, "speed", 1).coerceIn(0, 4)
         fastMode = Prefs.getInt(this, "fast", 1) == 1
-        hintMode = Prefs.getInt(this, "hint", 0).coerceIn(0, Hint.names.size - 1)
         autoPlay = Prefs.getInt(this, "auto", 0) == 1
         eloIdx = Prefs.getInt(this, "elo", 0).coerceIn(0, eloVals.size - 1)
         vision = assets.open("model.bin").use { Vision(it) }
@@ -205,7 +208,10 @@ class OverlayService : Service() {
         } }
         val ok = engine!!.start()
 
+        style = HintStyle.load(this)
         buildUi()
+        getSharedPreferences("cf", MODE_PRIVATE).registerOnSharedPreferenceChangeListener(prefListener)
+        running = true
         if (!ok) setStatus("Stockfish gagal dijalankan")
         else setStatus("Siap. Papan dideteksi otomatis")
         bg.postDelayed(tick, 300)
@@ -327,31 +333,22 @@ class OverlayService : Service() {
         panelScroll.requestLayout()
     }
 
-    private fun showPage(i: Int) {
-        pageMain.visibility = if (i == 0) View.VISIBLE else View.GONE
-        pageTheme.visibility = if (i == 1) View.VISIBLE else View.GONE
-        pageGd.visibility = if (i == 2) View.VISIBLE else View.GONE
-        panelScroll.scrollTo(0, 0)
-    }
+    private fun showPage(@Suppress("UNUSED_PARAMETER") i: Int) { panelScroll.scrollTo(0, 0) }
 
-    private fun setHint(i: Int) {
-        hintMode = i
-        Prefs.putInt(this, "hint", i)
-        arrows.hintMode = i
-        arrows.invalidate()
-        // warna berubah di bawah hint: jangan dianggap bidak bergerak
-        ovRef = null; refDue = SystemClock.uptimeMillis() + 90
-        swatches.forEachIndexed { k, s -> s.selectedMode = (k == i) }
-        preview?.mode = i
-        hintNameTv?.text = "Warna hint: ${Hint.names[i]}"
+    /** Buka layar pengaturan aplikasi (bentuk, warna, persen, ikon float). */
+    private fun openSettings() {
+        panel.visibility = View.GONE; panelOpen = false; dirty = true; updateMini()
+        try { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)) } catch (_: Exception) {}
     }
 
     private fun buildUi() {
         arrows = ArrowView(this)
-        arrows.hintMode = hintMode
+        arrows.style = style
         wm.addView(arrows, overlayParams(false))
 
-        val bubble = KnightView(this).apply { layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)) }
+        val fs = dp(FloatIcons.sizeDp(this))
+        val bubble = FloatIconView(this).apply { layoutParams = LinearLayout.LayoutParams(fs, fs) }
+        bubbleView = bubble
         mini = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 12f; visibility = View.GONE
             setPadding(dp(10), dp(5), dp(10), dp(5)); background = round("#D9141C26", 10)
@@ -374,10 +371,10 @@ class OverlayService : Service() {
         // ===== Halaman utama =====
         pageMain = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        head.addView(KnightView(this), LinearLayout.LayoutParams(dp(42), dp(42)))
+        head.addView(FloatIconView(this, FloatIcons.PAWN), LinearLayout.LayoutParams(dp(42), dp(42)))
         head.addView(titleBlock("Catur Float", "Stockfish 16 · inti Rust"),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
-        head.addView(iconBtn(IconView.PALETTE) { showPage(1) })
+        head.addView(iconBtn(IconView.PALETTE) { openSettings() })
         head.addView(iconBtn(IconView.CLOSE) { panel.visibility = View.GONE; panelOpen = false; dirty = true; updateMini() })
         pageMain.addView(head)
 
@@ -458,12 +455,8 @@ class OverlayService : Service() {
         pageMain.addView(full(rowOf(redetB, manB)))
 
         pageMain.addView(sectionLabel("Lainnya"))
-        gdToggleBtn = null
-        val gdOpen = mb(IconView.CUBE, "Bot Geometry Dash (lompat otomatis)") { showPage(2) }
-        gdOpen.setActive(gdOn, Color.rgb(0, 214, 120))
-        pageMain.addView(full(gdOpen, 0))
         pageMain.addView(full(rowOf(
-            mb(IconView.PALETTE, "Tampilan float", true) { showPage(1) },
+            mb(IconView.PALETTE, "Pengaturan", true) { openSettings() },
             mb(IconView.ACCESS, "Aksesibilitas", true) { openAccessibility() }
         ), 6))
         pageMain.addView(status)
@@ -471,45 +464,7 @@ class OverlayService : Service() {
         quitB.setActive(true, Color.rgb(255, 82, 92))
         pageMain.addView(full(quitB, 4))
 
-        // ===== Halaman tampilan =====
-        pageTheme = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        val th = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        th.addView(iconBtn(IconView.BACK) { showPage(0) }.also { (it.layoutParams as LinearLayout.LayoutParams).leftMargin = 0 })
-        th.addView(titleBlock("Tampilan float", "Atur warna hint langkah"),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
-        pageTheme.addView(th)
-        pageTheme.addView(sectionLabel("Warna hint"))
-        swatches.clear()
-        for (rowStart in intArrayOf(0, 4)) {
-            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (i in rowStart until rowStart + 4) {
-                val sw = Swatch(this, i).apply { selectedMode = (i == hintMode) }
-                sw.setOnClickListener { setHint(i) }
-                swatches.add(sw)
-                val cell = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-                    addView(sw, LinearLayout.LayoutParams(dp(46), dp(46)))
-                    addView(TextView(context).apply { text = Hint.names[i]; setTextColor(Color.rgb(170, 188, 210)); textSize = 10.5f; gravity = Gravity.CENTER })
-                }
-                r.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            }
-            pageTheme.addView(r, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
-        }
-        pageTheme.addView(sectionLabel("Pratinjau"))
-        preview = HintPreview(this).apply { mode = hintMode }
-        pageTheme.addView(preview, LinearLayout.LayoutParams(dp(264), dp(66)))
-        hintNameTv = TextView(this).apply {
-            text = "Warna hint: ${Hint.names[hintMode]}"; setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(2), dp(10), 0, dp(2))
-        }
-        pageTheme.addView(hintNameTv)
-        pageTheme.addView(TextView(this).apply {
-            text = "Auto: hijau / kuning / merah menurut kualitas langkah (mode panah). Rainbow: gradasi pelangi pada kotak dan panah."
-            setTextColor(Color.rgb(120, 140, 166)); textSize = 10.5f; setPadding(dp(2), dp(2), dp(2), dp(6))
-        })
-        pageTheme.addView(full(mb(IconView.BACK, "Kembali ke menu") { showPage(0) }, 4))
-
-        pageGd = buildGdPage()
-        val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(pageMain); addView(pageTheme); addView(pageGd) }
+        val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(pageMain) }
         panelScroll = MaxHeightScroll(this) { panelMaxHeight() }.apply {
             isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(holder)
         }
@@ -574,7 +529,7 @@ class OverlayService : Service() {
     private fun clearArrows() {
         if (hasArrows) {
             hasArrows = false; ovMask = BooleanArray(64); ovAny = false; ovRef = null; refDue = SystemClock.uptimeMillis() + 90
-            main.post { arrows.setArrows(emptyList()); removePress(); settleSoon() }
+            main.post { arrows.clear(); removePress(); settleSoon() }
         }
     }
 
@@ -708,183 +663,6 @@ class OverlayService : Service() {
         wm.addView(cv, overlayParams(true))
     }
 
-
-    // ---------- Bot Geometry Dash ----------
-    private fun headBlock(title: String, sub: String) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(TextView(context).apply { text = title; setTextColor(Color.WHITE); textSize = 16f; typeface = Typeface.DEFAULT_BOLD })
-        addView(TextView(context).apply { text = sub; setTextColor(Color.rgb(130, 150, 176)); textSize = 11f })
-    }
-
-    private fun buildGdPage(): LinearLayout {
-        val pg = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        val hd = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        hd.addView(iconBtn(IconView.BACK) { showPage(0) }.also { (it.layoutParams as LinearLayout.LayoutParams).leftMargin = 0 })
-        hd.addView(headBlock("Bot Geometry Dash", "Lompat otomatis menghindari rintangan"),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
-        pg.addView(hd)
-
-        val tog = mb(IconView.PLAY, "Mulai bot GD") { if (gdOn) gdStop() else gdStart() }
-        gdToggleBtn = tog
-        pg.addView(full(tog, 12))
-        gdStatusTv = TextView(this).apply {
-            text = "Bot mati. Nyalakan, lalu buka level Geometry Dash."
-            setTextColor(Color.rgb(150, 170, 195)); textSize = 11f; setPadding(dp(2), dp(8), dp(2), dp(2))
-        }
-        pg.addView(gdStatusTv)
-
-        pg.addView(sectionLabel("Kalibrasi"))
-        val zoneB = mb(IconView.TARGET, "Tampilkan zona deteksi") { b -> setZone(zoneView == null) }
-        gdZoneBtn = zoneB
-        pg.addView(full(zoneB, 0))
-        pg.addView(TextView(this).apply {
-            text = "Buka level GD (mode kotak/cube), tampilkan zona, lalu geser slider: garis biru = posisi pemain, garis hijau = tanah, kotak kuning = tempat bot mencari rintangan. Matikan zona sebelum bot jalan."
-            setTextColor(Color.rgb(120, 140, 166)); textSize = 10.5f; setPadding(dp(2), dp(6), dp(2), dp(2))
-        })
-        fun zr() { zoneView?.invalidate() }
-        val sPx = SliderRow(this, "Posisi pemain (kiri-kanan)", 10, 60, Math.round(gdp.px * 100), { "$it%" }) { v -> gdp.px = v / 100f; Prefs.putInt(this, "gd_px", v); zr() }
-        val sG = SliderRow(this, "Garis tanah (atas-bawah)", 50, 95, Math.round(gdp.ground * 100), { "$it%" }) { v -> gdp.ground = v / 100f; Prefs.putInt(this, "gd_g", v); zr() }
-        val sL = SliderRow(this, "Jarak antisipasi", 10, 60, Math.round(gdp.look * 10), { String.format("%.1f blok", it / 10f) }) { v -> gdp.look = v / 10f; Prefs.putInt(this, "gd_look", v); zr() }
-        val sS = SliderRow(this, "Kepekaan (kecil = lebih peka)", 1, 40, Math.round(gdp.sens * 100), { "$it%" }) { v -> gdp.sens = v / 100f; Prefs.putInt(this, "gd_sens", v) }
-        val sC = SliderRow(this, "Jeda antar lompat", 200, 900, gdp.cooldown, { "$it ms" }) { v -> gdp.cooldown = v; Prefs.putInt(this, "gd_cd", v) }
-        pg.addView(sPx); pg.addView(sG); pg.addView(sL); pg.addView(sS); pg.addView(sC)
-
-        val allB = mb(IconView.ACCESS, "Aktif di semua aplikasi", true) { b ->
-            gdp.forceAll = !gdp.forceAll; Prefs.putInt(this, "gd_all", if (gdp.forceAll) 1 else 0)
-            b.setActive(gdp.forceAll, Color.rgb(255, 120, 90))
-        }
-        allB.setActive(gdp.forceAll, Color.rgb(255, 120, 90))
-        val resetB = mb(IconView.REFRESH, "Reset default", true) {
-            gdp.px = 0.29f; gdp.ground = 0.77f; gdp.look = 3.0f; gdp.sens = 0.08f; gdp.cooldown = 450
-            Prefs.putInt(this, "gd_px", 29); Prefs.putInt(this, "gd_g", 77); Prefs.putInt(this, "gd_look", 30)
-            Prefs.putInt(this, "gd_sens", 8); Prefs.putInt(this, "gd_cd", 450)
-            sPx.set(29); sG.set(77); sL.set(30); sS.set(8); sC.set(450); zr()
-        }
-        pg.addView(full(rowOf(allB, resetB), 10))
-        pg.addView(TextView(this).apply {
-            text = "Bot hanya bereaksi saat Geometry Dash terbuka. Cocok untuk level mode kotak; mode kapal/UFO/wave dan orb belum didukung. Hasil tergantung kecepatan HP dan level."
-            setTextColor(Color.rgb(120, 140, 166)); textSize = 10.5f; setPadding(dp(2), dp(8), dp(2), dp(2))
-        })
-        return pg
-    }
-
-    private fun refreshStart() {
-        startBtn?.let { b ->
-            b.text = if (analyzing) "Hentikan analisa" else "Mulai analisa (otomatis)"
-            b.setKind(if (analyzing) IconView.STOP else IconView.PLAY)
-            b.setActive(analyzing, Color.rgb(0, 214, 120))
-        }
-    }
-
-    private fun refreshGdUi() {
-        gdToggleBtn?.let { b ->
-            b.text = if (gdOn) "Hentikan bot GD" else "Mulai bot GD"
-            b.setKind(if (gdOn) IconView.STOP else IconView.PLAY)
-            b.setActive(gdOn, Color.rgb(0, 214, 120))
-        }
-    }
-
-    private fun zoneParams() = WindowManager.LayoutParams(
-        WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-        PixelFormat.TRANSLUCENT).apply {
-        gravity = Gravity.TOP or Gravity.START
-        alpha = 0.8f
-        if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-    }
-
-    private fun setZone(on: Boolean) {
-        if (on && gdOn) { gdStatusTv?.text = "Hentikan bot dulu untuk menampilkan zona"; return }
-        if (on && zoneView == null) {
-            zoneView = GdZoneView(this, gdp).also { wm.addView(it, zoneParams()) }
-            // bubble tetap di atas zona
-            try { wm.removeView(root); wm.addView(root, bubbleParams) } catch (_: Exception) {}
-        } else if (!on) {
-            zoneView?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-            zoneView = null
-        }
-        gdZoneBtn?.setActive(zoneView != null, Color.rgb(255, 214, 102))
-    }
-
-    private fun gdStart() {
-        if (gdOn) return
-        if (!MoveService.enabled()) {
-            gdStatusTv?.text = "Aktifkan layanan Aksesibilitas \"Catur Float\" dulu (untuk mengetuk layar)"
-            openAccessibility(); return
-        }
-        setZone(false)
-        gdPrevAnalyzing = analyzing
-        analyzing = false; refreshStart()
-        clearArrows(); engine?.stopPonder(); ponderKey = null
-        gd.jumps = 0
-        gdThread = HandlerThread("gd", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY).also { it.start() }
-        gdHandler = Handler(gdThread!!.looper)
-        gdOn = true
-        gdRebuild()
-        refreshGdUi()
-        panel.visibility = View.GONE; panelOpen = false
-        main.removeCallbacks(gdWatch); main.post(gdWatch)
-        setStatus("Bot GD aktif")
-    }
-
-    private fun gdStop() {
-        if (!gdOn) return
-        gdOn = false
-        main.removeCallbacks(gdWatch)
-        try { gdReader?.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
-        try { vdisplay?.resize(sw, sh, dpi); vdisplay?.setSurface(reader!!.surface) } catch (_: Exception) {}
-        try { gdReader?.close() } catch (_: Exception) {}
-        gdReader = null; gdW = 0; gdH = 0
-        try { gdThread?.quitSafely() } catch (_: Exception) {}
-        gdThread = null; gdHandler = null
-        analyzing = gdPrevAnalyzing; refreshStart(); rescan()
-        refreshGdUi()
-        gdStatusTv?.text = "Bot mati. Nyalakan, lalu buka level Geometry Dash."
-        setStatus("Bot GD berhenti")
-    }
-
-    /** Arahkan tangkapan layar ke ukuran kecil sesuai orientasi sekarang (landscape saat main GD). */
-    private fun gdRebuild() {
-        if (!gdOn) return
-        val dm = DisplayMetrics()
-        @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
-        val w = dm.widthPixels; val h = dm.heightPixels
-        val gw = (w / 4).coerceAtLeast(160); val gh = (h / 4).coerceAtLeast(90)
-        gd.screenW = w; gd.screenH = h
-        if (gdReader != null && gdW == gw && gdH == gh) return
-        val old = gdReader
-        val r = ImageReader.newInstance(gw, gh, PixelFormat.RGBA_8888, 2)
-        r.setOnImageAvailableListener({ rd -> gdFrame(rd) }, gdHandler)
-        try {
-            vdisplay?.resize(gw, gh, dm.densityDpi)
-            vdisplay?.setSurface(r.surface)
-        } catch (_: Exception) {}
-        gdReader = r; gdW = gw; gdH = gh
-        try { old?.setOnImageAvailableListener(null, null); old?.close() } catch (_: Exception) {}
-    }
-
-    private fun gdFrame(rd: ImageReader) {
-        val img = try { rd.acquireLatestImage() } catch (_: Exception) { null } ?: return
-        try { if (gdOn) gd.onFrame(img, SystemClock.uptimeMillis()) } catch (_: Exception) {} finally { img.close() }
-    }
-
-    private val gdWatch = object : Runnable {
-        override fun run() {
-            if (!gdOn) return
-            gdRebuild()
-            val t = if (gd.active()) "Bot GD aktif · ${gd.jumps} lompat" else "Bot GD siap · buka Geometry Dash"
-            gdStatusTv?.text = t
-            setStatus(t)
-            main.postDelayed(this, 500)
-        }
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        if (gdOn) main.postDelayed({ gdRebuild() }, 400)
-    }
 
     // ---------- Capture & analisa ----------
     private fun overlaps(lp: WindowManager.LayoutParams, v: View, c: FloatArray?): Boolean {
@@ -1194,7 +972,7 @@ class OverlayService : Service() {
             if (ls.isNotEmpty() && !fastMode) main.post { showLines(ls) }
             return
         }
-        engine?.multiPv = if (fastMode) 1 else 3
+        engine?.multiPv = if (fastMode) 1 else style.count
         lastFen = fen; searchAt = nowT; resultShown = false
         // "0,3 dtk" dihitung sejak langkah terdeteksi: waktu yang sudah terpakai membaca papan dikurangi
         val sp = thinkMs()
@@ -1342,7 +1120,7 @@ class OverlayService : Service() {
         val g1 = Rules.applyUci(g, mv) ?: return
         val g2 = Rules.applyUci(g1, pm) ?: return
         ponderKey = Vision.fen(g2); ponderAt = SystemClock.uptimeMillis()
-        engine?.multiPv = if (fastMode) 1 else 3
+        engine?.multiPv = if (fastMode) 1 else style.count
         engine?.ponder(fen, "$mv $pm", thinkMs())
     }
 
@@ -1362,7 +1140,7 @@ class OverlayService : Service() {
         hasArrows = true
         lastShow = SystemClock.uptimeMillis()
         settleSoon()
-        arrows.setBox(mv)
+        arrows.setHints(listOf(HintItem(mv, 0, HintStyle.winPct(cp))))
         val ev = cp * (if (turn == 'w') 1 else -1)
         val evs = if (abs(cp) >= 9000) "Mat" else String.format("%+.2f", ev / 100.0)
         setStatus("FAST ${speedName()} · Eval $evs (d$depth)\ngiliran ${if (turn == 'w') "Putih" else "Hitam"}: $mv")
@@ -1378,9 +1156,9 @@ class OverlayService : Service() {
         hasArrows = true
         lastShow = SystemClock.uptimeMillis()
         settleSoon()
-        arrows.setArrows(lines.map { l ->
+        arrows.setHints(lines.map { l ->
             val d = best.cp - l.cp
-            Pair(l.move, if (d > 120) 2 else (l.pv - 1).coerceIn(0, 2))
+            HintItem(l.move, if (d > 120) 2 else (l.pv - 1).coerceIn(0, 2), HintStyle.winPct(l.cp))
         })
         val ev = best.cp * (if (turn == 'w') 1 else -1)
         val evs = if (abs(best.cp) >= 9000) "Mat" else String.format("%+.2f", ev / 100.0)
@@ -1390,11 +1168,9 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
+        try { getSharedPreferences("cf", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefListener) } catch (_: Exception) {}
         analyzing = false
-        gdOn = false
-        main.removeCallbacks(gdWatch)
-        try { gdThread?.quitSafely(); gdReader?.close() } catch (_: Exception) {}
-        try { zoneView?.let { wm.removeView(it) } } catch (_: Exception) {}
         try { bg.removeCallbacksAndMessages(null); bgThread.quitSafely() } catch (_: Exception) {}
         removePress()
         try { wm.removeView(root) } catch (_: Exception) {}
