@@ -1,10 +1,11 @@
 //! Catur Float — inti cepat dalam Rust (JNI): vision papan/bidak, konversi piksel, bot Geometry Dash.
 
+pub mod chess;
 pub mod pixels;
 pub mod vision;
 
-use jni::objects::{JBooleanArray, JByteArray, JByteBuffer, JCharArray, JClass, JIntArray, JObject, ReleaseMode};
-use jni::sys::{jboolean, jint, jobject};
+use jni::objects::{JBooleanArray, JByteArray, JByteBuffer, JCharArray, JClass, JIntArray, JObject, JString, ReleaseMode};
+use jni::sys::{jboolean, jint, jobject, jstring};
 use jni::JNIEnv;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -129,6 +130,78 @@ pub extern "system" fn Java_com_catur_overlay_Native_nGdRatio(
         pixels::gd_ratio(b, rs as usize, ps as usize, w as usize, h as usize, x0 as usize, x1 as usize, y0 as usize, y1 as usize, by0 as usize, by1 as usize)
     }))
     .unwrap_or(-1)
+}
+
+
+// ---------- Aturan catur (papan = String 64 karakter, baris demi baris, huruf besar = putih) ----------
+
+fn jgrid(env: &mut JNIEnv, s: &JString) -> Option<chess::Grid> {
+    if s.is_null() {
+        return None;
+    }
+    let st: String = env.get_string(s).ok()?.into();
+    chess::parse(&st)
+}
+
+fn jret(env: &mut JNIEnv, s: Option<String>) -> jstring {
+    match s {
+        Some(v) => env.new_string(v).map(|j| j.into_raw()).unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_catur_overlay_Native_nWhiteAtBottom(mut env: JNIEnv, _c: JClass, g: JString) -> jboolean {
+    jgrid(&mut env, &g).map(|x| chess::white_at_bottom(&x)).unwrap_or(true) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_catur_overlay_Native_nRotate(mut env: JNIEnv, _c: JClass, g: JString) -> jstring {
+    let r = jgrid(&mut env, &g).map(|x| chess::to_string(&chess::rotate(&x)));
+    jret(&mut env, r)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_catur_overlay_Native_nInCheck(mut env: JNIEnv, _c: JClass, g: JString, white: jboolean) -> jboolean {
+    jgrid(&mut env, &g).map(|x| chess::in_check(&x, white != 0)).unwrap_or(false) as jboolean
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_catur_overlay_Native_nProblem(mut env: JNIEnv, _c: JClass, g: JString) -> jstring {
+    let r = match jgrid(&mut env, &g) {
+        Some(x) => chess::problem(&x),
+        None => Some("papan tidak valid".to_string()),
+    };
+    jret(&mut env, r)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_catur_overlay_Native_nFen(mut env: JNIEnv, _c: JClass, g: JString) -> jstring {
+    let r = jgrid(&mut env, &g).map(|x| chess::fen(&x));
+    jret(&mut env, r)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_catur_overlay_Native_nCastling(mut env: JNIEnv, _c: JClass, g: JString) -> jstring {
+    let r = jgrid(&mut env, &g).map(|x| chess::castling(&x));
+    jret(&mut env, r)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_catur_overlay_Native_nSnap(mut env: JNIEnv, _c: JClass, prev: JString, read: JString) -> jstring {
+    let p = jgrid(&mut env, &prev);
+    let r = jgrid(&mut env, &read).map(|rd| chess::to_string(&chess::snap(p.as_ref(), &rd)));
+    jret(&mut env, r)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_catur_overlay_Native_nApplyUci(mut env: JNIEnv, _c: JClass, g: JString, uci: JString) -> jstring {
+    let r = (|| {
+        let grid = jgrid(&mut env, &g)?;
+        let u: String = env.get_string(&uci).ok()?.into();
+        chess::apply_uci(&grid, &u).map(|n| chess::to_string(&n))
+    })();
+    jret(&mut env, r)
 }
 
 #[allow(dead_code)]

@@ -1,7 +1,7 @@
 # Catur Float
 
 Overlay mengambang untuk analisa catur di atas aplikasi lain (TikTok, browser, chess app).
-Memakai Stockfish 17 (MultiPV 3). Panah: 🟢 bagus, 🟡 lumayan, 🔴 kurang bagus.
+Memakai Stockfish 16 (MultiPV 3). Panah: 🟢 bagus, 🟡 lumayan, 🔴 kurang bagus.
 
 ## Build di GitHub
 1. Buat repo baru, upload seluruh isi folder ini (pastikan folder `.github/workflows/build.yml` ikut).
@@ -27,9 +27,14 @@ Menu float punya halaman **Tampilan float** (ikon palet): pilih warna hint — A
 ## Bot Geometry Dash
 Menu > **Bot Geometry Dash**: nyalakan bot, buka level Geometry Dash (mode kotak/cube), bot mengetuk layar sendiri saat ada rintangan gelap di depan pemain. Sesuaikan posisi pemain, garis tanah, jarak antisipasi, kepekaan, dan jeda lompat lewat slider (ada tampilan zona deteksi untuk kalibrasi). Bot hanya bereaksi saat Geometry Dash terbuka. Butuh layanan Aksesibilitas aktif.
 
-## Inti Rust (cepat & responsif)
-Bagian yang butuh kecepatan ditulis dalam Rust (`native/`, dimuat lewat JNI sebagai `libcaturfast.so`):
-- deteksi papan dan pengenalan bidak (CNN) — hasil identik dengan versi Java, tetapi jauh lebih cepat dan memakai beberapa inti CPU;
+## Inti Rust (cepat, ringan, responsif)
+Semua logika berat ada di Rust (`native/`, dimuat lewat JNI sebagai `libcaturfast.so`):
+- deteksi papan dan pengenalan bidak (CNN), memakai beberapa inti CPU;
+- aturan catur: langkah sah, pembetulan salah baca 1 petak, FEN, skak, rokade (`chess.rs`);
 - konversi piksel layar ke abu-abu tanpa Bitmap;
 - analisis zona rintangan bot Geometry Dash.
-Kalau library Rust gagal dimuat, aplikasi otomatis memakai versi Java/Kotlin lama. Uji paritas: `cd native && cargo test --release`.
+Java/Kotlin hanya tersisa untuk hal yang wajib lewat API Android (overlay, rekam layar, layanan Aksesibilitas, UI) dan menjalankan proses Stockfish.
+Uji: `cd native && cargo test --release`.
+
+## Ukuran APK
+Memakai Stockfish 16 (jaringan NNUE ~40 MB) alih-alih 17 (~80 MB), sehingga APK turun dari sekitar 60 MB ke sekitar 40 MB. Workflow gagal otomatis bila APK >= 60 MB.

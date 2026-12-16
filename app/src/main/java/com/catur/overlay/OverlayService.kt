@@ -375,7 +375,7 @@ class OverlayService : Service() {
         pageMain = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         head.addView(KnightView(this), LinearLayout.LayoutParams(dp(42), dp(42)))
-        head.addView(titleBlock("Catur Float", if (Native.ok) "Stockfish 17 · inti Rust aktif" else "Stockfish 17 · analisa langsung"),
+        head.addView(titleBlock("Catur Float", "Stockfish 16 · inti Rust"),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
         head.addView(iconBtn(IconView.PALETTE) { showPage(1) })
         head.addView(iconBtn(IconView.CLOSE) { panel.visibility = View.GONE; panelOpen = false; dirty = true; updateMini() })

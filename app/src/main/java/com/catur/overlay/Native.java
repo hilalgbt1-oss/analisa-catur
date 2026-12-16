@@ -2,7 +2,7 @@ package com.catur.overlay;
 
 import java.nio.ByteBuffer;
 
-/** Jembatan ke inti Rust (libcaturfast.so). Bila gagal dimuat, semua fitur jatuh kembali ke Java/Kotlin. */
+/** Jembatan ke inti Rust (libcaturfast.so): vision, aturan catur, piksel, bot GD. */
 public final class Native {
     /** Library berhasil dimuat. */
     public static volatile boolean ok = false;
@@ -29,4 +29,16 @@ public final class Native {
     public static native boolean nGray(ByteBuffer buf, int rowStride, int pixelStride, int imgW, int imgH, int x0, int y0, int w, int h, int[] out);
     /** Rasio piksel gelap di zona bot GD (x10000), -1 bila gagal. */
     public static native int nGdRatio(ByteBuffer buf, int rowStride, int pixelStride, int w, int h, int x0, int x1, int y0, int y1, int by0, int by1);
+
+    // ---- aturan catur (papan = String 64 karakter, baris demi baris, huruf besar = putih, '.' = kosong) ----
+    public static native boolean nWhiteAtBottom(String g);
+    public static native String nRotate(String g);
+    public static native boolean nInCheck(String g, boolean white);
+    /** null jika posisi sah, selain itu alasannya. */
+    public static native String nProblem(String g);
+    public static native String nFen(String g);
+    public static native String nCastling(String g);
+    /** prev boleh null. Mengembalikan posisi yang sudah dibetulkan. */
+    public static native String nSnap(String prev, String read);
+    public static native String nApplyUci(String g, String uci);
 }
