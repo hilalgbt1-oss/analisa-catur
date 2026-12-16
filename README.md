@@ -26,3 +26,10 @@ Menu float punya halaman **Tampilan float** (ikon palet): pilih warna hint — A
 
 ## Bot Geometry Dash
 Menu > **Bot Geometry Dash**: nyalakan bot, buka level Geometry Dash (mode kotak/cube), bot mengetuk layar sendiri saat ada rintangan gelap di depan pemain. Sesuaikan posisi pemain, garis tanah, jarak antisipasi, kepekaan, dan jeda lompat lewat slider (ada tampilan zona deteksi untuk kalibrasi). Bot hanya bereaksi saat Geometry Dash terbuka. Butuh layanan Aksesibilitas aktif.
+
+## Inti Rust (cepat & responsif)
+Bagian yang butuh kecepatan ditulis dalam Rust (`native/`, dimuat lewat JNI sebagai `libcaturfast.so`):
+- deteksi papan dan pengenalan bidak (CNN) — hasil identik dengan versi Java, tetapi jauh lebih cepat dan memakai beberapa inti CPU;
+- konversi piksel layar ke abu-abu tanpa Bitmap;
+- analisis zona rintangan bot Geometry Dash.
+Kalau library Rust gagal dimuat, aplikasi otomatis memakai versi Java/Kotlin lama. Uji paritas: `cd native && cargo test --release`.

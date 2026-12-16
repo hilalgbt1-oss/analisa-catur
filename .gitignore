@@ -2,3 +2,4 @@ build/
 .gradle/
 *.so
 local.properties
+native/target/

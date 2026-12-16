@@ -25,6 +25,23 @@ jobs:
           BIN=$(find /tmp/sf -type f -name 'stockfish-android-armv8*' | head -n1)
           test -n "$BIN"
           cp "$BIN" app/src/main/jniLibs/arm64-v8a/libstockfish.so
+      - name: Rust toolchain (android arm64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - name: Build inti Rust (libcaturfast.so)
+        working-directory: native
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$ANDROID_NDK_ROOT}}"
+          test -d "$NDK"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          cargo build --release --target aarch64-linux-android
+          mkdir -p ../app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libcaturfast.so ../app/src/main/jniLibs/arm64-v8a/
+          ls -la ../app/src/main/jniLibs/arm64-v8a
       - name: Build
         run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4

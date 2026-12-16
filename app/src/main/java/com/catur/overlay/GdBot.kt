@@ -52,18 +52,8 @@ class GdBot(private val p: GdParams) {
     private fun luma(bb: java.nio.ByteBuffer, o: Int): Int =
         ((bb.get(o).toInt() and 255) * 30 + (bb.get(o + 1).toInt() and 255) * 59 + (bb.get(o + 2).toInt() and 255) * 11) / 100
 
-    fun onFrame(img: Image, now: Long) {
-        if (!active()) return
-        val w = img.width; val h = img.height
-        val pl = img.planes[0]
-        val bb = pl.buffer; val ps = pl.pixelStride; val rs = pl.rowStride
-        val r = p.slab(w.toFloat(), h.toFloat())
-        val b = p.block(h.toFloat())
-        val x0 = r.left.toInt().coerceIn(0, w - 2); val x1 = r.right.toInt().coerceIn(x0 + 1, w)
-        val y0 = r.top.toInt().coerceIn(0, h - 2); val y1 = r.bottom.toInt().coerceIn(y0 + 1, h)
-        // latar belakang: contoh piksel di atas zona (median luma)
-        val by0 = (r.top - 2.8f * b).toInt().coerceIn(0, h - 2)
-        val by1 = (r.top - 1.4f * b).toInt().coerceIn(by0 + 1, h)
+    /** Cadangan bila inti Rust tidak tersedia. */
+    private fun ratioKotlin(bb: java.nio.ByteBuffer, rs: Int, ps: Int, x0: Int, x1: Int, y0: Int, y1: Int, by0: Int, by1: Int): Float {
         var n = 0
         var y = by0
         while (y < by1 && n < buf.size) {
@@ -84,11 +74,31 @@ class GdBot(private val p: GdParams) {
             }
             y++
         }
-        val seen = tot > 0 && dark.toFloat() / tot >= p.sens
+        return if (tot > 0) dark.toFloat() / tot else 0f
+    }
+
+    fun onFrame(img: Image, now: Long) {
+        if (!active()) return
+        val w = img.width; val h = img.height
+        val pl = img.planes[0]
+        val bb = pl.buffer; val ps = pl.pixelStride; val rs = pl.rowStride
+        val r = p.slab(w.toFloat(), h.toFloat())
+        val b = p.block(h.toFloat())
+        val x0 = r.left.toInt().coerceIn(0, w - 2); val x1 = r.right.toInt().coerceIn(x0 + 1, w)
+        val y0 = r.top.toInt().coerceIn(0, h - 2); val y1 = r.bottom.toInt().coerceIn(y0 + 1, h)
+        val by0 = (r.top - 2.8f * b).toInt().coerceIn(0, h - 2)
+        val by1 = (r.top - 1.4f * b).toInt().coerceIn(by0 + 1, h)
+        var ratio = -1f
+        if (Native.ok) {
+            val q = Native.nGdRatio(bb, rs, ps, w, h, x0, x1, y0, y1, by0, by1)
+            if (q >= 0) ratio = q / 10000f
+        }
+        if (ratio < 0f) ratio = ratioKotlin(bb, rs, ps, x0, x1, y0, y1, by0, by1)
+        val seen = ratio >= p.sens
         if (seen && now - lastTap >= p.cooldown) {
             lastTap = now
             jumps++
-            MoveService.taps(listOf(PointF(screenW * 0.62f, screenH * 0.5f)), listOf(0L))
+            MoveService.quickTap(screenW * 0.62f, screenH * 0.5f)
         }
     }
 }

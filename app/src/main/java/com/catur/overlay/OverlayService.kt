@@ -375,7 +375,7 @@ class OverlayService : Service() {
         pageMain = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         head.addView(KnightView(this), LinearLayout.LayoutParams(dp(42), dp(42)))
-        head.addView(titleBlock("Catur Float", "Stockfish 17 · analisa langsung"),
+        head.addView(titleBlock("Catur Float", if (Native.ok) "Stockfish 17 · inti Rust aktif" else "Stockfish 17 · analisa langsung"),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) })
         head.addView(iconBtn(IconView.PALETTE) { showPage(1) })
         head.addView(iconBtn(IconView.CLOSE) { panel.visibility = View.GONE; panelOpen = false; dirty = true; updateMini() })
@@ -925,6 +925,42 @@ class OverlayService : Service() {
         return out
     }
 
+    @Volatile private var gW = 0
+    @Volatile private var gH = 0
+
+    /** Ambil seluruh layar sebagai gambar abu-abu lewat inti Rust (tanpa Bitmap); null jika tidak tersedia. */
+    private fun grabGray(): IntArray? {
+        if (!Native.ok) return null
+        val c = arrows.corners.takeIf { board != null }
+        val hideRoot = overlaps(bubbleParams, root, c)
+        val hideTap = tapRoot?.let { overlaps(tapParams, it, c) } ?: false
+        val hideArrows = hasArrows
+        if (hideRoot || hideTap || hideArrows) {
+            main.post {
+                if (hideArrows) arrows.alpha = 0f
+                if (hideRoot) root.alpha = 0f
+                if (hideTap) tapRoot?.alpha = 0f
+            }
+            Thread.sleep(50)
+        }
+        var out: IntArray? = null
+        try {
+            synchronized(frameLock) {
+                val img = held ?: return@synchronized
+                val pl = img.planes[0]
+                val w = img.width; val h = img.height
+                val g = IntArray(w * h)
+                if (Native.nGray(pl.buffer, pl.rowStride, pl.pixelStride, w, h, 0, 0, w, h, g)) {
+                    gW = w; gH = h
+                    readSig = corners?.let { cc -> try { sigOf(img, cc) } catch (_: Exception) { null } }
+                    out = g
+                }
+            }
+        } catch (_: Throwable) { out = null }
+        main.post { arrows.alpha = 1f; root.alpha = 1f; tapRoot?.alpha = 1f; settleSoon() }
+        return out
+    }
+
     /** Ambil hanya area papan sebagai gambar abu-abu (jauh lebih cepat dari seluruh layar). */
     private fun grabRegion(b: Vision.Board): IntArray? {
         val c = arrows.corners
@@ -953,14 +989,17 @@ class OverlayService : Service() {
                 val w = x1 - x0; val h = y1 - y0
                 if (w <= 0 || h <= 0) return@synchronized
                 val g = IntArray(w * h)
-                val row = ByteArray(w * ps)
-                for (y in 0 until h) {
-                    buf.position((y0 + y) * rs + x0 * ps)
-                    buf.get(row, 0, w * ps)
-                    var k = y * w; var i = 0
-                    while (i < w * ps) {
-                        g[k++] = ((row[i].toInt() and 255) * 30 + (row[i + 1].toInt() and 255) * 59 + (row[i + 2].toInt() and 255) * 11) / 100
-                        i += ps
+                val fast = Native.ok && try { Native.nGray(buf, rs, ps, img.width, img.height, x0, y0, w, h, g) } catch (_: Throwable) { false }
+                if (!fast) {
+                    val row = ByteArray(w * ps)
+                    for (y in 0 until h) {
+                        buf.position((y0 + y) * rs + x0 * ps)
+                        buf.get(row, 0, w * ps)
+                        var k = y * w; var i = 0
+                        while (i < w * ps) {
+                            g[k++] = ((row[i].toInt() and 255) * 30 + (row[i + 1].toInt() and 255) * 59 + (row[i + 2].toInt() and 255) * 11) / 100
+                            i += ps
+                        }
                     }
                 }
                 regX = x0; regY = y0; regW = w; regH = h
@@ -1043,8 +1082,12 @@ class OverlayService : Service() {
             }
         }
         if (raw == null) {
-            val bmp = grab() ?: run { setStatus("Gagal capture layar"); return null }
+            val ng = if (m == null) grabGray() else null
+            val bmpN: Bitmap? = if (ng != null) null else (grab() ?: run { setStatus("Gagal capture layar"); return null })
+            val gw = if (ng != null) gW else bmpN!!.width
+            val gh = if (ng != null) gH else bmpN!!.height
             if (m != null) {
+                val bmp = bmpN!!
                 val n = 768f
                 val mx = Matrix()
                 mx.setPolyToPoly(m, 0, floatArrayOf(0f, 0f, n, 0f, n, n, 0f, n), 0, 4)
@@ -1054,21 +1097,21 @@ class OverlayService : Service() {
                 sigNow = sigFromGray(gray(bmp), bmp.width, bmp.height, 0, 0, m)
                 corners = m; main.post { arrows.corners = m }
             } else {
-                val g = gray(bmp)
+                val g = ng ?: gray(bmpN!!)
                 var b = board
                 var detected = false
-                if (b == null || !Vision.present(g, bmp.width, bmp.height, b)) {
-                    b = Vision.detect(g, bmp.width, bmp.height)
+                if (b == null || !Vision.present(g, gw, gh, b)) {
+                    b = Vision.detect(g, gw, gh)
                     autoWhite = null
                     detected = true
                     resetBase()
                 }
                 board = b
                 if (b == null) { setStatus("Papan tidak ketemu di layar"); return null }
-                raw = vision.read(g, bmp.width, bmp.height, b)
+                raw = vision.read(g, gw, gh, b)
                 val x1 = b.x + 8 * b.s; val y1 = b.y + 8 * b.s
                 val c = floatArrayOf(b.x, b.y, x1, b.y, x1, y1, b.x, y1)
-                sigNow = sigFromGray(g, bmp.width, bmp.height, 0, 0, c)
+                sigNow = sigFromGray(g, gw, gh, 0, 0, c)
                 corners = c; main.post { arrows.corners = c }
             }
             forceFull = false
@@ -1241,8 +1284,8 @@ class OverlayService : Service() {
         if (mv.length < 4) return false
         val a = squareCenter(mv[0], mv[1]) ?: return false
         val b = squareCenter(mv[2], mv[3]) ?: return false
-        return if (mv.length >= 5 && mv[4] == 'q') MoveService.taps(listOf(a, b, b), listOf(70L, 280L, 0L))
-        else MoveService.taps(listOf(a, b), listOf(70L, 0L))
+        return if (mv.length >= 5 && mv[4] == 'q') MoveService.taps(listOf(a, b, b), listOf(35L, 280L, 0L), 20)
+        else MoveService.taps(listOf(a, b), listOf(35L, 0L), 20)
     }
 
     private fun maybeAuto(mv: String) {

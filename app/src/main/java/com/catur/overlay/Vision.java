@@ -10,15 +10,26 @@ public final class Vision {
     private final float[][] p = new float[10][];
 
     public Vision(InputStream in) throws IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] tmp = new byte[65536];
+        int rd;
+        while ((rd = in.read(tmp)) > 0) bo.write(tmp, 0, rd);
+        in.close();
+        byte[] all = bo.toByteArray();
         int[] n = {3*3*2*8, 8, 3*3*8*16, 16, 3*3*16*32, 32, 512*64, 64, 64*13, 13};
-        DataInputStream d = new DataInputStream(new BufferedInputStream(in));
+        ByteBuffer bb = ByteBuffer.wrap(all).order(ByteOrder.LITTLE_ENDIAN);
+        int off = 0;
         for (int i = 0; i < n.length; i++) {
-            byte[] b = new byte[n[i] * 4];
-            d.readFully(b);
+            if (off + n[i] * 4 > all.length) throw new EOFException();
             p[i] = new float[n[i]];
-            ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(p[i]);
+            bb.position(off);
+            bb.asFloatBuffer().get(p[i]);
+            off += n[i] * 4;
         }
-        d.close();
+        // inti Rust: bobot sama persis; kalau gagal tetap jalan dengan Java
+        if (Native.ok && !Native.ready) {
+            try { Native.ready = Native.nInit(all); } catch (Throwable t) { Native.ready = false; }
+        }
     }
 
     /** Posisi papan dalam piksel layar. */
@@ -103,6 +114,12 @@ public final class Vision {
 
     /** Cari papan 8x8 di layar; null bila tidak ada. */
     public static Board detect(int[] gray, int w, int h) {
+        if (Native.ready) {
+            try {
+                float[] r = Native.nDetect(gray, w, h);
+                if (r != null) return r.length == 3 ? new Board(r[0], r[1], r[2]) : null;
+            } catch (Throwable t) { /* pakai Java */ }
+        }
         int nw = 360, nh = Math.round(h * 360f / w);
         float[] g = shrink(gray, w, h, nw, nh);
         float[] px = profileX(g, nw, 0, nh);
@@ -175,6 +192,9 @@ public final class Vision {
 
     /** Apakah papan yang tersimpan masih ada di tempatnya. */
     public static boolean present(int[] gray, int w, int h, Board b) {
+        if (Native.ready) {
+            try { return Native.nPresent(gray, w, h, b.x, b.y, b.s); } catch (Throwable t) { /* pakai Java */ }
+        }
         float[] g = new float[w * h];
         for (int i = 0; i < g.length; i++) g[i] = gray[i];
         return checker(g, w, h, b.x, b.y, b.s)[0] >= .72f;
@@ -283,8 +303,29 @@ public final class Vision {
         return CLS.charAt(best);
     }
 
+    private static char[][] nativeRead(int[] g, int w, int h, Board b, boolean[] mask, char[][] prev) {
+        try {
+            char[] pv = null;
+            if (prev != null) {
+                pv = new char[64];
+                for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) pv[r * 8 + c] = prev[r][c];
+            }
+            char[] r = Native.nRead(g, w, h, b.x, b.y, b.s, mask, pv);
+            if (r == null || r.length != 64) return null;
+            char[][] o = new char[8][8];
+            for (int i = 0; i < 64; i++) o[i / 8][i % 8] = r[i];
+            return o;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** Hasil baca [baris gambar][kolom gambar]. */
     public char[][] read(int[] gray, int w, int h, Board b) {
+        if (Native.ready) {
+            char[][] nr = nativeRead(gray, w, h, b, null, null);
+            if (nr != null) return nr;
+        }
         char[][] o = new char[8][8];
         for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
             o[r][c] = classifyAt(gray, w, h, b.x + c * b.s, b.y + r * b.s, b.s);
@@ -293,6 +334,10 @@ public final class Vision {
 
     /** Baca ulang hanya petak yang berubah (mask[r*8+c]); sisanya disalin dari hasil sebelumnya. */
     public char[][] readMasked(int[] gray, int w, int h, Board b, boolean[] mask, char[][] prev) {
+        if (Native.ready) {
+            char[][] nr = nativeRead(gray, w, h, b, mask, prev);
+            if (nr != null) return nr;
+        }
         char[][] o = new char[8][8];
         for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++)
             o[r][c] = mask[r * 8 + c] ? classifyAt(gray, w, h, b.x + c * b.s, b.y + r * b.s, b.s) : prev[r][c];

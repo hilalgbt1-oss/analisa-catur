@@ -16,9 +16,18 @@ class MoveService : AccessibilityService() {
         fun enabled() = instance != null
 
         /** Ketuk titik-titik berurutan (mis. petak asal lalu petak tujuan). gaps[i] = jeda setelah ketukan ke-i. */
-        fun taps(pts: List<PointF>, gaps: List<Long>): Boolean {
+        /** Satu ketukan singkat (8 ms) tanpa jeda: untuk bot yang butuh reaksi secepat mungkin. */
+        fun quickTap(x: Float, y: Float): Boolean {
             val s = instance ?: return false
-            return try { s.doTaps(pts, gaps) } catch (_: Exception) { false }
+            return try {
+                val path = Path(); path.moveTo(x, y)
+                s.dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 8)).build(), null, null)
+            } catch (_: Exception) { false }
+        }
+
+        fun taps(pts: List<PointF>, gaps: List<Long>, dur: Long = 40): Boolean {
+            val s = instance ?: return false
+            return try { s.doTaps(pts, gaps, dur) } catch (_: Exception) { false }
         }
     }
 
@@ -33,14 +42,14 @@ class MoveService : AccessibilityService() {
     }
     override fun onInterrupt() {}
 
-    private fun doTaps(pts: List<PointF>, gaps: List<Long>): Boolean {
+    private fun doTaps(pts: List<PointF>, gaps: List<Long>, dur: Long): Boolean {
         val b = GestureDescription.Builder()
         var t = 0L
         for ((i, p) in pts.withIndex()) {
             val path = Path()
             path.moveTo(p.x, p.y)
-            b.addStroke(GestureDescription.StrokeDescription(path, t, 40))
-            t += 40 + gaps.getOrElse(i) { 60L }
+            b.addStroke(GestureDescription.StrokeDescription(path, t, dur))
+            t += dur + gaps.getOrElse(i) { 60L }
         }
         return dispatchGesture(b.build(), null, null)
     }
